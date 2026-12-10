@@ -1,0 +1,23 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Build outputs & TS incremental cache
+dist/
+dist-ssr/
+*.tsbuildinfo
+
+# Environment & local overrides
+.env.local
+.env.*.local
+
+# Editor & OS files
+.DS_Store
+.vscode/*
+!.vscode/extensions.json
+.idea/
+
+# Logs & test artifacts
+npm-debug.log*
+coverage/
