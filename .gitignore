@@ -9,6 +9,9 @@ dist-ssr/
 *.tsbuildinfo
 
 # Environment & local overrides
+.env
+.env.*
+!.env.example
 .env.local
 .env.*.local
 
@@ -21,3 +24,11 @@ dist-ssr/
 # Logs & test artifacts
 npm-debug.log*
 coverage/
+
+# Python local environments, caches and test artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
