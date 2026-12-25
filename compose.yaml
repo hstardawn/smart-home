@@ -1,3 +1,5 @@
+name: smart-home
+
 services:
   db:
     image: postgres:17-alpine
@@ -8,6 +10,8 @@ services:
       POSTGRES_DB: smart
     volumes:
       - pgdata:/var/lib/postgresql/data
+    expose:
+      - "5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U smart -d smart"]
       interval: 5s
@@ -25,11 +29,11 @@ services:
       JWT_SECRET: ${JWT_SECRET:-}
       SEED_MODE: ${SEED_MODE:-demo}
       PORT: "8080"
+    expose:
+      - "8080"
     depends_on:
       db:
         condition: service_healthy
-    ports:
-      - "127.0.0.1:18080:8080"
     healthcheck:
       test: ["CMD", "/healthcheck", "http://127.0.0.1:8080/healthz"]
       interval: 5s
@@ -37,16 +41,16 @@ services:
       retries: 12
       start_period: 5s
 
-  web:
+  nginx:
     build: ./frontend
     restart: unless-stopped
     depends_on:
       api:
         condition: service_healthy
     ports:
-      - "127.0.0.1:5173:80"
+      - "${WEB_PORT:-80}:80"
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/ || exit 1"]
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1/healthz || exit 1"]
       interval: 5s
       timeout: 3s
       retries: 12

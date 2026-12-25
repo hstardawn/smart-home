@@ -74,14 +74,21 @@ case "$seed_mode" in
 esac
 export SEED_MODE="$seed_mode"
 
-API_URL="http://127.0.0.1:18080/healthz"
-WEB_URL="http://127.0.0.1:5173/"
+web_port="$(env_or_file WEB_PORT 80)"
+if [[ ! "$web_port" =~ ^[0-9]+$ ]] || (( web_port < 1 || web_port > 65535 )); then
+  echo "WEB_PORT 必须是 1-65535 的端口号，当前值: $web_port" >&2
+  exit 2
+fi
+export WEB_PORT="$web_port"
 
-echo "启动服务 (SEED_MODE=$SEED_MODE)..."
-if ! docker compose up -d --build; then
+ENTRY_URL="http://127.0.0.1:${web_port}"
+HEALTH_URL="${ENTRY_URL}/healthz"
+
+echo "启动服务 (SEED_MODE=$SEED_MODE, Nginx 端口=$WEB_PORT)..."
+if ! docker compose up -d --build --remove-orphans; then
   echo "服务启动失败，输出最近日志：" >&2
   docker compose ps >&2 || true
-  docker compose logs --tail=80 db api web >&2 || true
+  docker compose logs --tail=80 db api nginx >&2 || true
   exit 1
 fi
 
@@ -97,12 +104,12 @@ wait_for_url() {
   done
   echo "等待 $label 超时: $url" >&2
   docker compose ps >&2 || true
-  docker compose logs --tail=80 api web >&2 || true
+  docker compose logs --tail=80 api nginx >&2 || true
   return 1
 }
 
-wait_for_url "API" "$API_URL" 180
-wait_for_url "前端" "$WEB_URL" 120
+wait_for_url "Nginx 健康检查" "$HEALTH_URL" 180
+wait_for_url "前端入口" "$ENTRY_URL/" 120
 
 admin_user="$(env_or_file ADMIN_USER admin)"
 admin_password="$(env_or_file PASSWORD admin123)"
@@ -114,9 +121,9 @@ guest_password="$(env_or_file GUEST_PASSWORD guest123)"
 cat <<EOF
 
 部署完成（SEED_MODE=${seed_mode}）
-  前端: http://127.0.0.1:5173
-  API : http://127.0.0.1:18080/healthz
-  数据库: 仅在 Compose 内网 db:5432，不对宿主机开放
+  唯一入口: ${ENTRY_URL}
+  健康检查: ${HEALTH_URL}
+  API / PostgreSQL: 仅在 Compose 内网，不对宿主机暴露端口
 
 默认演示账号（若后端种子不同，请用环境变量覆盖）
   管理员: $admin_user / $admin_password

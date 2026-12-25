@@ -24,10 +24,16 @@ echo "==> npm run build"
 echo "==> docker compose config"
 docker compose config >/dev/null
 
-if curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:18080/healthz 2>/dev/null \
-  && curl -fsS --max-time 2 -o /dev/null http://127.0.0.1:5173/ 2>/dev/null; then
+if [[ -z "${WEB_PORT:-}" && -f .env ]]; then
+  WEB_PORT="$(sed -n 's/^[[:space:]]*WEB_PORT=//p' .env | tail -n 1 | tr -d '\r"'"'"' ')"
+fi
+WEB_PORT="${WEB_PORT:-80}"
+ENTRY_URL="${BASE_URL:-http://127.0.0.1:${WEB_PORT}}"
+
+if curl -fsS --max-time 2 -o /dev/null "${ENTRY_URL}/healthz" 2>/dev/null \
+  && curl -fsS --max-time 2 -o /dev/null "${ENTRY_URL}/" 2>/dev/null; then
   echo "==> 服务已运行，执行端到端验收"
-  BASE_URL="${BASE_URL:-http://127.0.0.1:5173}" node scripts/e2e.mjs
+  BASE_URL="${ENTRY_URL}" node scripts/e2e.mjs
 else
   echo "==> 本地服务未运行，跳过端到端验收（可运行 ./start.sh 后重试）"
 fi

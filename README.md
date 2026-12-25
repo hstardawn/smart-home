@@ -4,7 +4,7 @@
 
 - 前端：React 18 + TypeScript + Ant Design 5 + Vite + Three.js / React Three Fiber + Zustand + Zod
 - 后端：Go 1.26 + Gin + GORM + GORM Gen + PostgreSQL 17 + WebSocket
-- 部署：Docker Compose（db / api / web），Nginx 同源代理 REST 与 WebSocket
+- 部署：Docker Compose（db / api / nginx），仅 Nginx 发布一个宿主机入口，统一代理前端、REST 与 WebSocket
 
 ## 一键启动
 
@@ -16,9 +16,10 @@
 
 首次运行会从 `.env.example` 复制 `.env`，构建并等待三个服务健康后启动：
 
-- 前端：<http://127.0.0.1:5173>
-- API 健康检查：<http://127.0.0.1:18080/healthz>
-- PostgreSQL 只接入 Compose 内部网络，不暴露宿主机端口
+- 唯一入口：<http://127.0.0.1>（默认 Nginx 80 端口）
+- 健康检查：<http://127.0.0.1/healthz>（由 Nginx 反向代理到 API）
+- API 与 PostgreSQL 只在 Compose 内网通信，不发布宿主机端口
+- 如 80 端口被占用，可执行 `WEB_PORT=8088 ./start.sh`，入口变为 `http://127.0.0.1:8088`
 
 默认演示账号：
 
@@ -66,8 +67,8 @@ presentation → strategy → control → device → data → PostgreSQL
 
 ```sh
 ./scripts/check.sh          # 语法 + go test -race + go vet + Vitest + 构建 + Compose 配置 + 运行中 e2e
-BASE_URL=http://127.0.0.1:5173 node scripts/e2e.mjs
-BASE_URL=http://127.0.0.1:5173 node scripts/perf-browser.mjs
+BASE_URL=http://127.0.0.1 node scripts/e2e.mjs
+BASE_URL=http://127.0.0.1 node scripts/perf-browser.mjs
 ```
 
 - `scripts/e2e.mjs`：16 组真实 HTTP/WebSocket 验收（无额外依赖），自动清理临时数据。
