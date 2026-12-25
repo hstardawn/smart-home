@@ -12,8 +12,8 @@
 
 首次运行会把 `.env.example` 复制为 `.env`（不会覆盖已有 `.env`），构建并启动三个服务，等待 API 与前端就绪后输出地址：
 
-- 唯一入口：<http://127.0.0.1>（Nginx 默认 80 端口，可用 `WEB_PORT` 覆盖）
-- 健康检查：<http://127.0.0.1/healthz>（经 Nginx 代理到 API）
+- 唯一入口：<http://127.0.0.1:8888>（Nginx 默认 8888 端口，可用 `WEB_PORT` 覆盖）
+- 健康检查：<http://127.0.0.1:8888/healthz>（经 Nginx 代理到 API）
 - API 与 PostgreSQL：仅 Compose 内网通信，不对宿主机发布端口
 
 默认演示账号：
@@ -31,7 +31,7 @@
 ### 0:00–0:30 启动与登录
 
 1. 展示 `docker compose ps` 中 db/api/nginx 均为 healthy，且只有 nginx 发布宿主端口。
-2. 打开 <http://127.0.0.1>，用 `admin / admin123` 登录。
+2. 打开 <http://127.0.0.1:8888>，用 `admin / admin123` 登录。
 3. 指出顶部“已同步”状态与 3D 空间视图，说明前端通过同源 Nginx 访问 REST 与 WebSocket。
 
 ### 0:30–1:20 户型与家具
@@ -85,12 +85,12 @@ docker compose down -v   # 会删除本地数据库卷，请确认无需保留�
 | 现象 | 排查与处理 |
 |---|---|
 | `docker` 或 `docker compose` 找不到 | 安装并启动 Docker Desktop / Docker Engine，确认 `docker compose version` 可用 |
-| 80 端口被占用 | 用 `lsof -iTCP:80 -sTCP:LISTEN` 查找占用进程，或改用 `WEB_PORT=8088 ./start.sh` |
+| 8888 端口被占用 | 用 `lsof -iTCP:8888 -sTCP:LISTEN` 查找占用进程，或改用 `WEB_PORT=9000 ./start.sh` |
 | 服务一直 `starting` 或 unhealthy | 执行 `docker compose ps`、`docker compose logs --tail=100 db api nginx`；重点检查数据库密码是否一致、构建是否因网络失败 |
 | 登录返回 401 | 确认当前是 demo 种子（非 blank 卷），默认密码为 `admin123` / `guest123`；若改过账号，使用 `ADMIN_USER`、`PASSWORD` 等环境变量 |
 | 端到端脚本提示 demo 数据缺失 | e2e 需要 demo 数据；执行 `docker compose down -v && ./start.sh` 后重试 |
 | 管家建议为空或无法演示采纳 | demo 需至少有 3 个过去日期且覆盖率 ≥70% 的习惯日志。若是旧版本数据卷，可先备份；确认无需保留后执行 `docker compose down -v && ./start.sh` 重建 demo，或通过连续多日真实操作积累日志 |
-| 页面能开但 API 报错 | 查看 `docker compose logs -f api nginx`；确认 `http://127.0.0.1/healthz` 返回 200，且 Nginx 通过 `/api` 与 `/ws` 代理 API |
+| 页面能开但 API 报错 | 查看 `docker compose logs -f api nginx`；确认 `http://127.0.0.1:8888/healthz` 返回 200，且 Nginx 通过 `/api` 与 `/ws` 代理 API |
 | WebSocket 显示重连中 | 检查 `frontend/nginx.conf` 的 Upgrade/Connection 代理；刷新页面，或在管理 Drawer 点击“模拟断线重连”验证快照+增量重放 |
 | 模拟 504 后设备一直超时 | 在管理 Drawer 关闭“504 模拟已开启”，或 `docker compose restart api` 清除进程内故障计数 |
 | 修改密码后服务无法连数据库 | `.env` 的 `POSTGRES_PASSWORD` 只对首次初始化卷生效；开发环境可 `docker compose down -v` 重建，生产环境需同步改数据库密码 |

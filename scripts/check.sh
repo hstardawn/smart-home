@@ -27,7 +27,7 @@ docker compose config >/dev/null
 if [[ -z "${WEB_PORT:-}" && -f .env ]]; then
   WEB_PORT="$(sed -n 's/^[[:space:]]*WEB_PORT=//p' .env | tail -n 1 | tr -d '\r"'"'"' ')"
 fi
-WEB_PORT="${WEB_PORT:-80}"
+WEB_PORT="${WEB_PORT:-8888}"
 ENTRY_URL="${BASE_URL:-http://127.0.0.1:${WEB_PORT}}"
 
 if curl -fsS --max-time 2 -o /dev/null "${ENTRY_URL}/healthz" 2>/dev/null \

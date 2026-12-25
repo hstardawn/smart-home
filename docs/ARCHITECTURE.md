@@ -91,7 +91,7 @@ React/AntD/R3F ──REST/WS──▶ presentation
 
 ## 6. 部署与非功能
 
-- `docker compose up -d --build`：PostgreSQL + Go API + Nginx/React；宿主机只发布 Nginx 单入口（默认 80，可用 `WEB_PORT` 覆盖），API 与数据库仅在 Compose 内网。
+- `docker compose up -d --build`：PostgreSQL + Go API + Nginx/React；宿主机只发布 Nginx 单入口（默认 8888，可用 `WEB_PORT` 覆盖），API 与数据库仅在 Compose 内网。
 - `SEED_MODE=demo|blank` 双数据集；demo 含三室户型、设备、场景、环境、阈值、示范习惯日志。
 - 50 件家具压力开关用于前端 FPS 观测；命令校验和状态更新目标 ≤1s。
 - 所有敏感值走环境变量，`.env.example` 只放占位值。Nginx 同源代理 `/healthz`、`/api` 和 `/ws`。

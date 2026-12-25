@@ -16,10 +16,10 @@
 
 首次运行会从 `.env.example` 复制 `.env`，构建并等待三个服务健康后启动：
 
-- 唯一入口：<http://127.0.0.1>（默认 Nginx 80 端口）
-- 健康检查：<http://127.0.0.1/healthz>（由 Nginx 反向代理到 API）
+- 唯一入口：<http://127.0.0.1:8888>（默认 Nginx 8888 端口）
+- 健康检查：<http://127.0.0.1:8888/healthz>（由 Nginx 反向代理到 API）
 - API 与 PostgreSQL 只在 Compose 内网通信，不发布宿主机端口
-- 如 80 端口被占用，可执行 `WEB_PORT=8088 ./start.sh`，入口变为 `http://127.0.0.1:8088`
+- 如 8888 端口被占用，可执行 `WEB_PORT=9000 ./start.sh`，入口变为 `http://127.0.0.1:9000`
 
 默认演示账号：
 
@@ -67,8 +67,8 @@ presentation → strategy → control → device → data → PostgreSQL
 
 ```sh
 ./scripts/check.sh          # 语法 + go test -race + go vet + Vitest + 构建 + Compose 配置 + 运行中 e2e
-BASE_URL=http://127.0.0.1 node scripts/e2e.mjs
-BASE_URL=http://127.0.0.1 node scripts/perf-browser.mjs
+BASE_URL=http://127.0.0.1:8888 node scripts/e2e.mjs
+BASE_URL=http://127.0.0.1:8888 node scripts/perf-browser.mjs
 ```
 
 - `scripts/e2e.mjs`：16 组真实 HTTP/WebSocket 验收（无额外依赖），自动清理临时数据。

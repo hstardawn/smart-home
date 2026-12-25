@@ -6,7 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BASE_URL = (process.env.BASE_URL || 'http://127.0.0.1').replace(/\/+$/, '');
+const BASE_URL = (process.env.BASE_URL || 'http://127.0.0.1:8888').replace(/\/+$/, '');
 const ADMIN_USER = process.env.ADMIN_USER || 'admin';
 const ADMIN_PASSWORD = process.env.PASSWORD || process.env.ADMIN_PASSWORD || 'admin123';
 

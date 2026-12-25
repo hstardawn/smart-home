@@ -74,7 +74,7 @@ case "$seed_mode" in
 esac
 export SEED_MODE="$seed_mode"
 
-web_port="$(env_or_file WEB_PORT 80)"
+web_port="$(env_or_file WEB_PORT 8888)"
 if [[ ! "$web_port" =~ ^[0-9]+$ ]] || (( web_port < 1 || web_port > 65535 )); then
   echo "WEB_PORT 必须是 1-65535 的端口号，当前值: $web_port" >&2
   exit 2

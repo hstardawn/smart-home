@@ -15,7 +15,7 @@ docker compose ps                # db/api/nginx 应为 healthy，且仅 nginx �
 单独执行端到端验收：
 
 ```sh
-BASE_URL=http://127.0.0.1 \
+BASE_URL=http://127.0.0.1:8888 \
 ADMIN_USER=admin PASSWORD=admin123 \
 GUEST_USER=guest GUEST_PASSWORD=guest123 \
 node scripts/e2e.mjs
@@ -33,7 +33,7 @@ node scripts/perf-browser.mjs
 
 | 编号 | 验收点 | 自动验证 | 手工复核与判定标准 |
 |---|---|---|---|
-| DEPLOY | 三服务、健康检查、启动依赖、端口、卷、密钥注入 | `docker compose config`；`./start.sh`；`./scripts/check.sh` | `docker compose ps` 中 db/api/nginx 均 healthy；仅 nginx 发布一个宿主端口（默认 80，可由 `WEB_PORT` 覆盖）；db/api 无 `ports` 映射；`.env` 未提交且 `JWT_SECRET` 可替换 |
+| DEPLOY | 三服务、健康检查、启动依赖、端口、卷、密钥注入 | `docker compose config`；`./start.sh`；`./scripts/check.sh` | `docker compose ps` 中 db/api/nginx 均 healthy；仅 nginx 发布一个宿主端口（默认 8888，可由 `WEB_PORT` 覆盖）；db/api 无 `ports` 映射；`.env` 未提交且 `JWT_SECRET` 可替换 |
 | SEED | `demo` / `blank` 双数据集 | `./start.sh` 与 `./start.sh --blank`（空卷步骤见第 3 节） | demo 有三室户型、设备、场景、环境与建议；blank 无 demo 家具/设备，但管理员可登录并建图 |
 | AUTH | 登录、`/auth/me`、未授权 401 | `node scripts/e2e.mjs`：首页 200、未授权 `/api/floorplan` 401、admin/guest 登录 | 无 token 访问 `/api/*` 返回 401；伪造/损坏 token 同样 401；WebSocket 缺少 token 拒绝连接 |
 | ROLE | admin/member/guest 权限矩阵 | `node scripts/e2e.mjs`：guest 读户型/快照、客厅灯/窗帘控制成功；非客厅灯、户型、故障、配置、离家场景、类型注册 403 | 用 member 登录复核可控制与触发场景，但编辑户型/类型/规则/故障注入返回 403；guest 仅客厅灯和窗帘可写 |
@@ -58,10 +58,10 @@ node scripts/perf-browser.mjs
 ```sh
 ./start.sh
 docker compose ps
-# 打开 http://127.0.0.1（或 WEB_PORT 指定端口），用 admin/admin123 登录
+# 打开 http://127.0.0.1:8888（或 WEB_PORT 指定端口），用 admin/admin123 登录
 # 在界面创建名称含“persist-check”的家具或规则后执行：
 docker compose restart
-curl -fsS http://127.0.0.1/healthz
+curl -fsS http://127.0.0.1:8888/healthz
 ```
 
 重新登录后确认 `persist-check` 仍存在；随后删除该临时对象。再执行一次 `docker compose down && ./start.sh`（不带 `-v`），确认数据仍在卷中。
@@ -91,10 +91,10 @@ docker compose down -v
 ./scripts/check.sh
 
 # 已启动 demo 服务后的单独端到端
-BASE_URL=http://127.0.0.1 node scripts/e2e.mjs
+BASE_URL=http://127.0.0.1:8888 node scripts/e2e.mjs
 
 # 浏览器可选检查（无 Playwright 时打印跳过）
-BASE_URL=http://127.0.0.1 node scripts/perf-browser.mjs
+BASE_URL=http://127.0.0.1:8888 node scripts/perf-browser.mjs
 
 # 仅检查部署配置
 docker compose config >/dev/null && echo compose-ok

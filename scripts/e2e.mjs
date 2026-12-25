@@ -2,7 +2,7 @@
 import crypto from 'node:crypto';
 import process from 'node:process';
 
-const BASE_URL = (process.env.BASE_URL || 'http://127.0.0.1').replace(/\/+$/, '');
+const BASE_URL = (process.env.BASE_URL || 'http://127.0.0.1:8888').replace(/\/+$/, '');
 const SUFFIX = `${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
 
 const CREDENTIALS = {
