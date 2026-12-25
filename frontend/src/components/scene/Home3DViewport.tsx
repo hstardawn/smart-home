@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
-import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
+import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Grid, Html, OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { MousePointer2, PenTool, Redo2, RotateCw, Trash2, Undo2, X } from 'lucide-react';
 import { roundMeters, wallToThreeGeometry } from '../../adapters/home3dAdapter';
+import { canEditFloorplan, useAuthStore } from '../../stores/useAuthStore';
 import { useDeviceStore } from '../../stores/useDeviceStore';
 import { useFloorplanStore } from '../../stores/useFloorplanStore';
 import {
@@ -13,6 +14,7 @@ import {
   type ThemeMode,
 } from '../../stores/useThemeStore';
 import type { RoomDef, WallSegment } from '../../types/schema';
+import { snapWallPoint, type WallSnapKind } from '../../utils/spatial';
 import { FurnitureNode3D } from './FurnitureNode3D';
 
 // Pre-allocated module-level scratch math objects (ZERO runtime allocations during drag or zoom)
@@ -25,6 +27,31 @@ const SCRATCH_ZOOM_OFFSET = new THREE.Vector3();
  * Triggers R3F `invalidate()` under `frameloop="demand"` whenever
  * spatial layout, device states, or theme/camera settings update.
  */
+const StressFpsProbe: React.FC<{ active: boolean; onSample: (fps: number) => void }> = ({
+  active,
+  onSample,
+}) => {
+  const frameCount = useRef(0);
+  const windowStart = useRef(0);
+  useFrame(() => {
+    if (!active) {
+      frameCount.current = 0;
+      windowStart.current = 0;
+      return;
+    }
+    const now = performance.now();
+    if (windowStart.current === 0) windowStart.current = now;
+    frameCount.current += 1;
+    const elapsed = now - windowStart.current;
+    if (elapsed >= 1000) {
+      onSample(Math.round((frameCount.current * 1000) / elapsed));
+      frameCount.current = 0;
+      windowStart.current = now;
+    }
+  });
+  return null;
+};
+
 const DemandInvalidator: React.FC = () => {
   const invalidate = useThree((s) => s.invalidate);
   const sceneRevision = useFloorplanStore((s) => s.sceneRevision);
@@ -56,7 +83,7 @@ const CameraRigController: React.FC<{
     if (projection === '2d') {
       camera.position.set(0, 14.2, 0.01);
     } else {
-      camera.position.set(8.2, 8.6, 8.8);
+      camera.position.set(7.2, 13.8, 9.5);
     }
     if (controlsRef.current) {
       controlsRef.current.target.set(0, 0.3, 0);
@@ -116,6 +143,7 @@ const ArchitecturalWall: React.FC<{
     invalidate();
   }, [hovered, isSelected, invalidate]);
 
+  const displayHeight = Math.min(wall.height, 0.85);
   const baseColor = theme === 'night' ? '#252c38' : '#faf8f3';
   const wallColor = isSelected
     ? '#e59a3c'
@@ -126,7 +154,7 @@ const ArchitecturalWall: React.FC<{
       : baseColor;
 
   return (
-    <group position={geo.center} rotation={[0, geo.rotationY, 0]}>
+    <group position={[geo.center[0], displayHeight / 2, geo.center[2]]} rotation={[0, geo.rotationY, 0]}>
       <mesh
         castShadow
         receiveShadow
@@ -144,12 +172,12 @@ const ArchitecturalWall: React.FC<{
           onSelect(wall.id);
         }}
       >
-        <boxGeometry args={[geo.length, wall.height, wall.thickness]} />
+        <boxGeometry args={[geo.length, displayHeight, wall.thickness]} />
         <meshStandardMaterial color={wallColor} roughness={0.82} metalness={0.02} />
       </mesh>
 
       {isSelected && (
-        <Html position={[0, wall.height * 0.5 + 0.28, 0]} center style={{ pointerEvents: 'none' }}>
+        <Html position={[0, displayHeight * 0.5 + 0.28, 0]} center zIndexRange={[20, 0]} style={{ pointerEvents: 'none' }}>
           <div className="floating-device-callout">
             <span className="callout-status-dot amber" />
             <span className="callout-label">选中墙体 · {roundMeters(geo.length).toFixed(2)}m</span>
@@ -164,9 +192,10 @@ ArchitecturalWall.displayName = 'ArchitecturalWall';
 /**
  * Rubber-band live preview wall shown while drawing a new wall between `start` and cursor `end`.
  */
-const PreviewWallMesh: React.FC<{ start: [number, number]; end: [number, number] }> = ({
+const PreviewWallMesh: React.FC<{ start: [number, number]; end: [number, number]; snapKind?: WallSnapKind | null }> = ({
   start,
   end,
+  snapKind = null,
 }) => {
   const geo = useMemo(
     () =>
@@ -193,11 +222,13 @@ const PreviewWallMesh: React.FC<{ start: [number, number]; end: [number, number]
           depthWrite={false}
         />
       </mesh>
-      <Html position={[0, 1.55, 0]} center style={{ pointerEvents: 'none' }}>
+      <Html position={[0, 1.55, 0]} center zIndexRange={[20, 0]} style={{ pointerEvents: 'none' }}>
         <div className="floating-device-callout">
           <span className={`callout-status-dot ${valid ? 'amber' : ''}`} />
           <span className="callout-label">
-            {valid ? `新墙预览 · ${geo.length.toFixed(2)}m` : '墙体过短 (需 ≥0.25m)'}
+            {valid
+              ? `新墙预览 · ${geo.length.toFixed(2)}m${snapKind === 'endpoint' ? ' · 端点捕捉' : snapKind === 'segment' ? ' · 墙体吸附' : snapKind === 'orthogonal' ? ' · 正交对齐' : ''}`
+              : '墙体过短 (需 ≥0.25m)'}
           </span>
         </div>
       </Html>
@@ -206,6 +237,7 @@ const PreviewWallMesh: React.FC<{ start: [number, number]; end: [number, number]
 };
 
 export const Home3DViewport: React.FC = () => {
+  const user = useAuthStore((s) => s.user);
   const theme = useThemeStore((s) => s.theme);
   const workspaceMode = useThemeStore((s) => s.workspaceMode);
   const cameraProjection = useThemeStore((s) => s.cameraProjection);
@@ -237,6 +269,9 @@ export const Home3DViewport: React.FC = () => {
   const rotateFurniture = useFloorplanStore((s) => s.rotateFurniture);
   const deleteFurniture = useFloorplanStore((s) => s.deleteFurniture);
   const deleteSelectedEntity = useFloorplanStore((s) => s.deleteSelectedEntity);
+  const collisionWarning = useFloorplanStore((s) => s.collisionWarning);
+  const clearCollisionWarning = useFloorplanStore((s) => s.clearCollisionWarning);
+  const stress50Active = useFloorplanStore((s) => s.stress50Active);
   const undo = useFloorplanStore((s) => s.undo);
   const redo = useFloorplanStore((s) => s.redo);
   const beginDragTransaction = useFloorplanStore((s) => s.beginDragTransaction);
@@ -246,10 +281,16 @@ export const Home3DViewport: React.FC = () => {
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragPlaneY, setDragPlaneY] = useState<number>(0);
   const [hoverWallEnd, setHoverWallEnd] = useState<[number, number] | null>(null);
+  const [wallSnapKind, setWallSnapKind] = useState<WallSnapKind | null>(null);
+  const [stressFps, setStressFps] = useState<number | null>(null);
   const dragOffsetRef = useRef<[number, number]>([0, 0]);
   const floorDownScreenRef = useRef<[number, number] | null>(null);
 
-  const isEditFloorplan = workspaceMode === 'edit_floorplan';
+  useEffect(() => {
+    if (!stress50Active) setStressFps(null);
+  }, [stress50Active]);
+
+  const isEditFloorplan = workspaceMode === 'edit_floorplan' && canEditFloorplan(user);
   const isNight = theme === 'night';
 
   const selectedItem = useMemo(
@@ -266,6 +307,7 @@ export const Home3DViewport: React.FC = () => {
   useEffect(() => {
     if (!isEditFloorplan || editMode !== 'draw_wall' || !pendingWallStart) {
       setHoverWallEnd(null);
+      setWallSnapKind(null);
     }
   }, [isEditFloorplan, editMode, pendingWallStart]);
 
@@ -298,6 +340,8 @@ export const Home3DViewport: React.FC = () => {
         return;
       }
 
+      if (!isEditFloorplan) return;
+
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === 'z') {
         e.preventDefault();
@@ -318,8 +362,6 @@ export const Home3DViewport: React.FC = () => {
         cancelWallDrawingStep();
         return;
       }
-
-      if (!isEditFloorplan) return;
 
       if (e.key === 'Delete' || e.key === 'Backspace') {
         e.preventDefault();
@@ -384,20 +426,10 @@ export const Home3DViewport: React.FC = () => {
   );
 
   const computeSnappedWallPoint = useCallback(
-    (rawX: number, rawZ: number, shiftKey: boolean): [number, number] => {
-      // Snap to clean 0.1m grid; hold Shift for orthogonal horizontal/vertical wall alignment
-      let sx = Math.round(rawX * 10) / 10;
-      let sz = Math.round(rawZ * 10) / 10;
-      if (shiftKey && pendingWallStart) {
-        if (Math.abs(sx - pendingWallStart[0]) < Math.abs(sz - pendingWallStart[1])) {
-          sx = pendingWallStart[0];
-        } else {
-          sz = pendingWallStart[1];
-        }
-      }
-      return [Math.max(-4.8, Math.min(4.8, sx)), Math.max(-3.4, Math.min(3.4, sz))];
+    (rawX: number, rawZ: number, shiftKey: boolean) => {
+      return snapWallPoint(rawX, rawZ, walls, pendingWallStart, shiftKey);
     },
-    [pendingWallStart]
+    [walls, pendingWallStart]
   );
 
   const handleFloorPointerDown = useCallback((e: ThreeEvent<PointerEvent>) => {
@@ -413,7 +445,9 @@ export const Home3DViewport: React.FC = () => {
         return;
       }
       if (isEditFloorplan && editMode === 'draw_wall' && pendingWallStart) {
-        setHoverWallEnd(computeSnappedWallPoint(e.point.x, e.point.z, e.nativeEvent.shiftKey));
+        const snapped = computeSnappedWallPoint(e.point.x, e.point.z, e.nativeEvent.shiftKey);
+        setHoverWallEnd(snapped.point);
+        setWallSnapKind(snapped.kind);
       }
     },
     [draggingId, handleElevationDragMove, isEditFloorplan, editMode, pendingWallStart, computeSnappedWallPoint]
@@ -433,12 +467,13 @@ export const Home3DViewport: React.FC = () => {
       }
 
       if (isEditFloorplan && editMode === 'draw_wall') {
-        const pt = computeSnappedWallPoint(e.point.x, e.point.z, e.nativeEvent.shiftKey);
+        const snapped = computeSnappedWallPoint(e.point.x, e.point.z, e.nativeEvent.shiftKey);
         if (!pendingWallStart) {
-          setPendingWallStart(pt);
+          setPendingWallStart(snapped.point);
         } else {
-          addWall(pendingWallStart, pt);
+          addWall(pendingWallStart, snapped.point);
           setHoverWallEnd(null);
+          setWallSnapKind(null);
         }
         return;
       }
@@ -471,6 +506,16 @@ export const Home3DViewport: React.FC = () => {
         }
       }}
     >
+      {collisionWarning && (
+        <div className="collision-toast" role="alert">
+          <span>{collisionWarning}</span>
+          <button type="button" onClick={clearCollisionWarning}>关闭</button>
+        </div>
+      )}
+      {stress50Active && (
+        <div className="stress-mode-badge" aria-live="polite">50 件家具模式 · 当前 {furniture.length} 件 · {stressFps === null ? 'FPS 采样中' : `${stressFps} FPS`}</div>
+      )}
+
       {/* Spatial Edit Toolbar — ONLY visible in `编辑平面图` mode */}
       {isEditFloorplan && (
         <>
@@ -570,7 +615,7 @@ export const Home3DViewport: React.FC = () => {
                 <button
                   type="button"
                   className="hint-cancel-btn"
-                  onClick={() => setPendingWallStart(null)}
+                  onClick={() => { setPendingWallStart(null); setHoverWallEnd(null); setWallSnapKind(null); }}
                 >
                   <X size={12} />
                   取消起点
@@ -621,14 +666,15 @@ export const Home3DViewport: React.FC = () => {
       </div>
 
       <Canvas
-        frameloop="demand"
+        frameloop={stress50Active ? 'always' : 'demand'}
         shadows
         dpr={[1, 1.5]}
-        camera={{ position: [8.2, 8.6, 8.8], fov: 36, near: 0.1, far: 80 }}
+        camera={{ position: [7.2, 13.8, 9.5], fov: 36, near: 0.1, far: 80 }}
         gl={{ antialias: true, powerPreference: 'high-performance' }}
       >
         <color attach="background" args={[canvasBg]} />
         <DemandInvalidator />
+        <StressFpsProbe active={stress50Active} onSample={setStressFps} />
         <CameraRigController
           controlsRef={controlsRef}
           projection={cameraProjection}
@@ -720,7 +766,7 @@ export const Home3DViewport: React.FC = () => {
               <sphereGeometry args={[0.11, 16, 16]} />
               <meshBasicMaterial color="#e59a3c" />
             </mesh>
-            {hoverWallEnd && <PreviewWallMesh start={pendingWallStart} end={hoverWallEnd} />}
+            {hoverWallEnd && <PreviewWallMesh start={pendingWallStart} end={hoverWallEnd} snapKind={wallSnapKind} />}
           </>
         )}
 

@@ -6,6 +6,8 @@ import {
 } from '../adapters/home3dAdapter';
 import { INITIAL_MOCK_FLOORPLAN } from '../mocks/mockBackendTransport';
 import { apiClient } from '../services/apiClient';
+import { toChineseErrorMessage } from '../utils/error';
+import { findFurnitureCollision } from '../utils/spatial';
 import {
   sanitizeFloorplanPayload,
   type FloorplanDTO,
@@ -46,6 +48,7 @@ interface FloorplanState {
   stress50Active: boolean;
   syncStatus: SyncStatus;
   syncError: string | null;
+  collisionWarning: string | null;
   sceneRevision: number;
 
   // Selection & mode actions
@@ -73,11 +76,17 @@ interface FloorplanState {
   deleteWall: (wallId: string) => void;
   addFurniture: (item: Omit<FurnitureItem, 'id'> & { id?: string }) => FurnitureItem;
   updateFurniture: (id: string, patch: Partial<Omit<FurnitureItem, 'id'>>) => void;
-  moveFurniture: (id: string, position: [number, number, number], options?: { recordHistory?: boolean }) => void;
+  moveFurniture: (id: string, position: [number, number, number], options?: { recordHistory?: boolean }) => boolean;
   rotateFurniture: (id: string, deltaRad: number) => void;
+  clearCollisionWarning: () => void;
   deleteFurniture: (id: string) => void;
   deleteSelectedEntity: () => void;
   importFurnitureBatch: (items: FurnitureItem[]) => void;
+  createFurnitureRemote: (item: Omit<FurnitureItem, 'id'> & { id?: string }) => Promise<FurnitureItem>;
+  updateFurnitureRemote: (id: string, patch: Partial<Omit<FurnitureItem, 'id'>>) => Promise<FurnitureItem>;
+  deleteFurnitureRemote: (id: string) => Promise<void>;
+  importFurnitureContent: (content: string, format: 'json' | 'csv') => Promise<FloorplanDTO>;
+  exportFurnitureContent: (format: 'json' | 'csv') => Promise<string>;
   flushSaveNow: () => Promise<void>;
 }
 
@@ -172,6 +181,7 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
     stress50Active: false,
     syncStatus: 'idle',
     syncError: null,
+    collisionWarning: null,
     sceneRevision: 0,
 
     async loadFloorplan() {
@@ -198,12 +208,13 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
               : validated.furniture[0]?.id ?? null,
           syncStatus: 'saved',
           syncError: null,
+          collisionWarning: null,
           sceneRevision: s.sceneRevision + 1,
         }));
       } catch (err) {
         set({
           syncStatus: 'error',
-          syncError: err instanceof Error ? err.message : '加载户型数据失败（Zod 校验或网络异常）',
+          syncError: toChineseErrorMessage(err, '加载户型数据失败，请检查网络或数据格式'),
         });
       }
     },
@@ -490,29 +501,37 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
 
     updateFurniture(id, patch) {
       const s = get();
-      if (!s.furniture.some((f) => f.id === id)) return;
+      const target = s.furniture.find((f) => f.id === id);
+      if (!target) return;
+      const candidate: FurnitureItem = {
+        ...target,
+        ...patch,
+        position: patch.position
+          ? [roundMeters(patch.position[0]), roundMeters(patch.position[1]), roundMeters(patch.position[2])]
+          : target.position,
+        rotationY: patch.rotationY !== undefined ? normalizeRadians(patch.rotationY) : target.rotationY,
+        dimensions: patch.dimensions
+          ? [
+              Math.max(0.1, roundMeters(patch.dimensions[0])),
+              Math.max(0.1, roundMeters(patch.dimensions[1])),
+              Math.max(0.1, roundMeters(patch.dimensions[2])),
+            ]
+          : target.dimensions,
+      };
+      const spatialChanged = Boolean(patch.position || patch.rotationY !== undefined || patch.dimensions);
+      if (spatialChanged) {
+        const collision = findFurnitureCollision(candidate, s.furniture);
+        if (collision) {
+          set({ collisionWarning: `${candidate.name} 与「${collision.name}」重叠，未应用本次调整` });
+          return;
+        }
+      }
       const before = cloneSpatialSnapshot(s);
       set({
         past: s.stress50Active ? s.past : pushPast(s.past, before),
         future: [],
-        furniture: s.furniture.map((f) => {
-          if (f.id !== id) return f;
-          return {
-            ...f,
-            ...patch,
-            position: patch.position
-              ? [roundMeters(patch.position[0]), roundMeters(patch.position[1]), roundMeters(patch.position[2])]
-              : f.position,
-            rotationY: patch.rotationY !== undefined ? normalizeRadians(patch.rotationY) : f.rotationY,
-            dimensions: patch.dimensions
-              ? [
-                  Math.max(0.1, roundMeters(patch.dimensions[0])),
-                  Math.max(0.1, roundMeters(patch.dimensions[1])),
-                  Math.max(0.1, roundMeters(patch.dimensions[2])),
-                ]
-              : f.dimensions,
-          };
-        }),
+        furniture: s.furniture.map((f) => (f.id === id ? candidate : f)),
+        collisionWarning: null,
         sceneRevision: s.sceneRevision + 1,
       });
       scheduleDebouncedSave();
@@ -522,7 +541,7 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
       const recordHistory = options?.recordHistory ?? activeDragSnapshot === null;
       const s = get();
       const target = s.furniture.find((f) => f.id === id);
-      if (!target) return;
+      if (!target) return false;
       const nextPos: [number, number, number] = [
         roundMeters(position[0]),
         roundMeters(position[1]),
@@ -533,34 +552,51 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
         target.position[1] === nextPos[1] &&
         target.position[2] === nextPos[2]
       ) {
-        return;
+        return true;
+      }
+
+      const candidate = { ...target, position: nextPos };
+      const collision = findFurnitureCollision(candidate, s.furniture);
+      if (collision) {
+        set({ collisionWarning: `${target.name} 将与「${collision.name}」碰撞，已保持原位` });
+        return false;
       }
 
       const before = recordHistory && !s.stress50Active ? cloneSpatialSnapshot(s) : null;
       set({
         past: before ? pushPast(s.past, before) : s.past,
         future: before ? [] : s.future,
-        furniture: s.furniture.map((f) => (f.id === id ? { ...f, position: nextPos } : f)),
+        furniture: s.furniture.map((f) => (f.id === id ? candidate : f)),
+        collisionWarning: null,
         sceneRevision: s.sceneRevision + 1,
       });
-      if (recordHistory) {
-        scheduleDebouncedSave();
-      }
+      if (recordHistory) scheduleDebouncedSave();
+      return true;
     },
 
     rotateFurniture(id, deltaRad) {
       const s = get();
-      if (!s.furniture.some((f) => f.id === id)) return;
+      const target = s.furniture.find((f) => f.id === id);
+      if (!target) return;
+      const candidate = { ...target, rotationY: normalizeRadians(target.rotationY + deltaRad) };
+      const collision = findFurnitureCollision(candidate, s.furniture);
+      if (collision) {
+        set({ collisionWarning: `${target.name} 旋转后会与「${collision.name}」碰撞，已阻止旋转` });
+        return;
+      }
       const before = cloneSpatialSnapshot(s);
       set({
         past: s.stress50Active ? s.past : pushPast(s.past, before),
         future: [],
-        furniture: s.furniture.map((f) =>
-          f.id === id ? { ...f, rotationY: normalizeRadians(f.rotationY + deltaRad) } : f
-        ),
+        furniture: s.furniture.map((f) => (f.id === id ? candidate : f)),
+        collisionWarning: null,
         sceneRevision: s.sceneRevision + 1,
       });
       scheduleDebouncedSave();
+    },
+
+    clearCollisionWarning() {
+      set({ collisionWarning: null });
     },
 
     deleteFurniture(id) {
@@ -572,6 +608,7 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
         future: [],
         furniture: s.furniture.filter((f) => f.id !== id),
         selectedFurnitureId: s.selectedFurnitureId === id ? null : s.selectedFurnitureId,
+        collisionWarning: null,
         sceneRevision: s.sceneRevision + 1,
       });
       scheduleDebouncedSave();
@@ -595,9 +632,144 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
         past: s.stress50Active ? s.past : pushPast(s.past, before),
         future: [],
         furniture: Array.from(existingMap.values()),
+        collisionWarning: null,
         sceneRevision: s.sceneRevision + 1,
       });
       scheduleDebouncedSave();
+    },
+
+    async createFurnitureRemote(item) {
+      const created: FurnitureItem = {
+        ...item,
+        id: item.id ?? `furn-${Date.now()}-${Math.random().toString(36).slice(2, 5)}`,
+        position: [
+          roundMeters(item.position[0]),
+          roundMeters(item.position[1]),
+          roundMeters(item.position[2]),
+        ],
+        rotationY: normalizeRadians(item.rotationY),
+      };
+      set({ syncStatus: 'saving', syncError: null });
+      try {
+        const saved = await apiClient.createFurniture(created);
+        const s = get();
+        const before = cloneSpatialSnapshot(s);
+        set({
+          past: s.stress50Active ? s.past : pushPast(s.past, before),
+          future: [],
+          furniture: [...s.furniture.filter((entry) => entry.id !== saved.id), saved],
+          selectedFurnitureId: saved.id,
+          selectedWallId: null,
+          collisionWarning: null,
+          syncStatus: 'saved',
+          syncError: null,
+          sceneRevision: s.sceneRevision + 1,
+        });
+        return saved;
+      } catch (err) {
+        const message = toChineseErrorMessage(err, '新增家具失败');
+        set({ syncStatus: 'error', syncError: message });
+        throw new Error(message);
+      }
+    },
+
+    async updateFurnitureRemote(id, patch) {
+      const s = get();
+      const target = s.furniture.find((item) => item.id === id);
+      if (!target) throw new Error('未找到要编辑的家具');
+      const candidate: FurnitureItem = {
+        ...target,
+        ...patch,
+        position: patch.position
+          ? [roundMeters(patch.position[0]), roundMeters(patch.position[1]), roundMeters(patch.position[2])]
+          : target.position,
+        rotationY: patch.rotationY !== undefined ? normalizeRadians(patch.rotationY) : target.rotationY,
+        dimensions: patch.dimensions
+          ? [
+              Math.max(0.1, roundMeters(patch.dimensions[0])),
+              Math.max(0.1, roundMeters(patch.dimensions[1])),
+              Math.max(0.1, roundMeters(patch.dimensions[2])),
+            ]
+          : target.dimensions,
+      };
+      const spatialChanged = Boolean(patch.position || patch.rotationY !== undefined || patch.dimensions);
+      if (spatialChanged) {
+        const collision = findFurnitureCollision(candidate, s.furniture);
+        if (collision) {
+          const message = `${candidate.name} 与「${collision.name}」重叠，未保存本次空间调整`;
+          set({ collisionWarning: message, syncStatus: 'error', syncError: message });
+          throw new Error(message);
+        }
+      }
+      set({ syncStatus: 'saving', syncError: null });
+      try {
+        const saved = await apiClient.updateFurniture(id, candidate);
+        const latest = get();
+        const before = cloneSpatialSnapshot(latest);
+        set({
+          past: latest.stress50Active ? latest.past : pushPast(latest.past, before),
+          future: [],
+          furniture: latest.furniture.map((item) => (item.id === id ? saved : item)),
+          collisionWarning: null,
+          syncStatus: 'saved',
+          syncError: null,
+          sceneRevision: latest.sceneRevision + 1,
+        });
+        return saved;
+      } catch (err) {
+        const message = toChineseErrorMessage(err, '保存家具修改失败');
+        set({ syncStatus: 'error', syncError: message });
+        throw new Error(message);
+      }
+    },
+
+    async deleteFurnitureRemote(id) {
+      set({ syncStatus: 'saving', syncError: null });
+      try {
+        await apiClient.deleteFurniture(id);
+        const s = get();
+        const target = s.furniture.find((item) => item.id === id);
+        if (target) {
+          const before = cloneSpatialSnapshot(s);
+          set({
+            past: s.stress50Active ? s.past : pushPast(s.past, before),
+            future: [],
+            furniture: s.furniture.filter((item) => item.id !== id),
+            selectedFurnitureId: s.selectedFurnitureId === id ? null : s.selectedFurnitureId,
+            collisionWarning: null,
+            syncStatus: 'saved',
+            syncError: null,
+            sceneRevision: s.sceneRevision + 1,
+          });
+        }
+      } catch (err) {
+        const message = toChineseErrorMessage(err, '删除家具失败');
+        set({ syncStatus: 'error', syncError: message });
+        throw new Error(message);
+      }
+    },
+
+    async importFurnitureContent(content, format) {
+      set({ syncStatus: 'saving', syncError: null });
+      try {
+        const imported = await apiClient.importFurniture(content, format);
+        await get().loadFloorplan();
+        return imported;
+      } catch (err) {
+        const message = toChineseErrorMessage(err, '导入家具失败，请检查文件格式');
+        set({ syncStatus: 'error', syncError: message });
+        throw new Error(message);
+      }
+    },
+
+    async exportFurnitureContent(format) {
+      try {
+        return await apiClient.exportFurniture(format);
+      } catch (err) {
+        const message = toChineseErrorMessage(err, '导出家具失败');
+        set({ syncError: message });
+        throw new Error(message);
+      }
     },
 
     async flushSaveNow() {
@@ -618,7 +790,7 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
       } catch (err) {
         set({
           syncStatus: 'error',
-          syncError: err instanceof Error ? err.message : '保存户型失败',
+          syncError: toChineseErrorMessage(err, '保存户型失败，请检查网络后重试'),
         });
       }
     },

@@ -21,6 +21,12 @@ function formatRemainingMinutes(expiresAtIso: string, nowMs: number): string | n
   return `${mins} 分钟`;
 }
 
+function formatExpiryClock(expiresAtIso: string): string {
+  const date = new Date(expiresAtIso);
+  if (Number.isNaN(date.getTime())) return expiresAtIso;
+  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+}
+
 function formatRangeValueLabel(
   spec: Extract<CapabilitySpec, { type: 'range' }>,
   val: number
@@ -170,8 +176,6 @@ export const DynamicCapabilityForm: React.FC<DynamicCapabilityFormProps> = ({
   }, [activeOverrides.length]);
 
   const visibleSpecs = capabilities.filter((c) => c.key !== headerBooleanKey);
-  const firstOverride = activeOverrides[0];
-  const remainingText = firstOverride ? formatRemainingMinutes(firstOverride.expiresAt, nowMs) : null;
 
   return (
     <div className="dynamic-form-stack" data-device-id={deviceId}>
@@ -246,10 +250,21 @@ export const DynamicCapabilityForm: React.FC<DynamicCapabilityFormProps> = ({
         return null;
       })}
 
-      {remainingText && (
-        <div className="override-soft-notice">
-          <Clock size={14} />
-          <span>手动接管中（剩余 {remainingText}）</span>
+      {activeOverrides.length > 0 && (
+        <div className="override-soft-notice-list">
+          {activeOverrides.map((override) => {
+            const capability = capabilities.find((cap) => cap.key === override.capabilityKey);
+            const remaining = formatRemainingMinutes(override.expiresAt, nowMs);
+            return (
+              <div key={`${override.capabilityKey}-${override.expiresAt}`} className="override-soft-notice">
+                <Clock size={14} />
+                <span>
+                  {capability?.label ?? override.capabilityKey} 手动接管中
+                  {remaining ? `（剩余 ${remaining}，${formatExpiryClock(override.expiresAt)} 到期）` : `（${formatExpiryClock(override.expiresAt)} 到期）`}
+                </span>
+              </div>
+            );
+          })}
         </div>
       )}
     </div>

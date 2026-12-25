@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { ApiError, apiClient } from '../services/apiClient';
+import { toChineseErrorMessage } from '../utils/error';
 import type {
   CapabilityValue,
   DeviceCommandRequest,
@@ -44,6 +45,7 @@ interface DeviceStoreState {
   // 24h device history cache
   historyByDeviceId: Record<string, DeviceHistoryResponse>;
   historyLoadingByDevice: Record<string, boolean>;
+  historyErrorByDevice: Record<string, string>;
 
   // Sync actions
   setWsStatus: (status: WsConnectionStatus) => void;
@@ -52,7 +54,12 @@ interface DeviceStoreState {
   ingestWsDelta: (delta: WsStateDeltaMessage) => 'buffered' | 'applied' | 'dropped_stale' | 'unknown_device';
 
   // Control & CRUD actions
-  sendCommand: (deviceId: string, capabilityKey: string, value: CapabilityValue) => Promise<void>;
+  sendCommand: (
+    deviceId: string,
+    capabilityKey: string,
+    value: CapabilityValue,
+    options?: { requestId?: string }
+  ) => Promise<void>;
   retryCommand: (requestId: string) => Promise<void>;
   upsertDevice: (device: DeviceDTO) => Promise<void>;
   removeDevice: (deviceId: string) => Promise<void>;
@@ -114,6 +121,7 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
 
   historyByDeviceId: {},
   historyLoadingByDevice: {},
+  historyErrorByDevice: {},
 
   setWsStatus(status) {
     set({ wsStatus: status });
@@ -197,9 +205,10 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
     return 'applied';
   },
 
-  async sendCommand(deviceId, capabilityKey, value) {
-    const requestId = createRequestId();
-    const startedAt = new Date().toISOString();
+  async sendCommand(deviceId, capabilityKey, value, options) {
+    const requestId = options?.requestId ?? createRequestId();
+    const previous = get().commandsByRequestId[requestId];
+    const startedAt = previous?.startedAt ?? new Date().toISOString();
     const tracker: CommandTracker = {
       requestId,
       deviceId,
@@ -230,7 +239,7 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
             [requestId]: {
               ...tracker,
               status: 'error',
-              message: resp.error ?? '服务端拒绝执行指令',
+              message: toChineseErrorMessage(resp.error, '服务端拒绝执行指令'),
               finishedAt: new Date().toISOString(),
             },
           },
@@ -278,7 +287,7 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
           [requestId]: {
             ...tracker,
             status: isTimeout504 ? 'timeout_504' : 'error',
-            message: err instanceof Error ? err.message : '指令下发失败',
+            message: toChineseErrorMessage(err, '指令下发失败，请稍后重试'),
             finishedAt: new Date().toISOString(),
           },
         },
@@ -289,7 +298,8 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
   async retryCommand(requestId) {
     const prev = get().commandsByRequestId[requestId];
     if (!prev) return;
-    await get().sendCommand(prev.deviceId, prev.capabilityKey, prev.value);
+    // Reuse the original requestId so an ambiguous timeout remains idempotent server-side.
+    await get().sendCommand(prev.deviceId, prev.capabilityKey, prev.value, { requestId });
   },
 
   async upsertDevice(device) {
@@ -317,16 +327,22 @@ export const useDeviceStore = create<DeviceStoreState>((set, get) => ({
   async loadDeviceHistory(deviceId) {
     set((s) => ({
       historyLoadingByDevice: { ...s.historyLoadingByDevice, [deviceId]: true },
+      historyErrorByDevice: { ...s.historyErrorByDevice, [deviceId]: '' },
     }));
     try {
       const history = await apiClient.getDeviceHistory(deviceId);
       set((s) => ({
         historyByDeviceId: { ...s.historyByDeviceId, [deviceId]: history },
         historyLoadingByDevice: { ...s.historyLoadingByDevice, [deviceId]: false },
+        historyErrorByDevice: { ...s.historyErrorByDevice, [deviceId]: '' },
       }));
-    } catch {
+    } catch (err) {
       set((s) => ({
         historyLoadingByDevice: { ...s.historyLoadingByDevice, [deviceId]: false },
+        historyErrorByDevice: {
+          ...s.historyErrorByDevice,
+          [deviceId]: toChineseErrorMessage(err, '加载设备历史曲线失败'),
+        },
       }));
     }
   },

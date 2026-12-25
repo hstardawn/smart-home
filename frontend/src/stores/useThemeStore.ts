@@ -27,6 +27,7 @@ interface ThemeUiState {
   cameraResetTick: number;
   zoomImpulse: { tick: number; delta: number };
   devDrawerOpen: boolean;
+  managementCenterOpen: boolean;
 
   setTheme: (theme: ThemeMode) => void;
   toggleTheme: () => void;
@@ -37,6 +38,7 @@ interface ThemeUiState {
   triggerCameraReset: () => void;
   stepCameraZoom: (delta: number) => void;
   setDevDrawerOpen: (open: boolean) => void;
+  setManagementCenterOpen: (open: boolean) => void;
 }
 
 const initialTheme = readInitialTheme();
@@ -50,6 +52,7 @@ export const useThemeStore = create<ThemeUiState>((set, get) => ({
   cameraResetTick: 0,
   zoomImpulse: { tick: 0, delta: 0 },
   devDrawerOpen: false,
+  managementCenterOpen: false,
 
   setTheme(theme) {
     if (typeof window !== 'undefined') {
@@ -96,5 +99,9 @@ export const useThemeStore = create<ThemeUiState>((set, get) => ({
 
   setDevDrawerOpen(open) {
     set({ devDrawerOpen: open });
+  },
+
+  setManagementCenterOpen(open) {
+    set({ managementCenterOpen: open });
   },
 }));

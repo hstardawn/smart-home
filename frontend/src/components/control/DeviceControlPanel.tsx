@@ -1,3 +1,4 @@
+import { Switch } from 'antd';
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertCircle, Loader2, RefreshCw, Trash2 } from 'lucide-react';
 import {
@@ -5,10 +6,12 @@ import {
   formatOrientationDegrees,
   roundMeters,
 } from '../../adapters/home3dAdapter';
+import { useAuthStore, canControlDevice, canEditFloorplan } from '../../stores/useAuthStore';
 import { useDeviceStore } from '../../stores/useDeviceStore';
 import { useFloorplanStore } from '../../stores/useFloorplanStore';
 import { useThemeStore } from '../../stores/useThemeStore';
-import type { DeviceHistoryResponse } from '../../types/schema';
+import type { DeviceHistoryResponse, FurnitureItem } from '../../types/schema';
+import { toChineseErrorMessage } from '../../utils/error';
 import { DynamicCapabilityForm } from './DynamicCapabilityForm';
 
 /**
@@ -162,22 +165,21 @@ const SmoothTrendChart: React.FC<{
 
 export const DeviceControlPanel: React.FC = () => {
   const workspaceMode = useThemeStore((s) => s.workspaceMode);
+  const user = useAuthStore((s) => s.user);
+  const editable = workspaceMode === 'edit_floorplan' && canEditFloorplan(user);
 
   const rooms = useFloorplanStore((s) => s.rooms);
   const walls = useFloorplanStore((s) => s.walls);
   const furniture = useFloorplanStore((s) => s.furniture);
   const selectedFurnitureId = useFloorplanStore((s) => s.selectedFurnitureId);
   const selectedWallId = useFloorplanStore((s) => s.selectedWallId);
-  const updateFurniture = useFloorplanStore((s) => s.updateFurniture);
-  const deleteFurniture = useFloorplanStore((s) => s.deleteFurniture);
+  const updateFurnitureRemote = useFloorplanStore((s) => s.updateFurnitureRemote);
+  const deleteFurnitureRemote = useFloorplanStore((s) => s.deleteFurnitureRemote);
   const updateWall = useFloorplanStore((s) => s.updateWall);
   const deleteWall = useFloorplanStore((s) => s.deleteWall);
 
   const selectedItem = furniture.find((f) => f.id === selectedFurnitureId) ?? null;
-  const selectedWall =
-    workspaceMode === 'edit_floorplan'
-      ? walls.find((w) => w.id === selectedWallId) ?? null
-      : null;
+  const selectedWall = editable ? walls.find((w) => w.id === selectedWallId) ?? null : null;
 
   const deviceId = selectedItem?.deviceId ?? null;
 
@@ -190,6 +192,7 @@ export const DeviceControlPanel: React.FC = () => {
   const historyLoading = useDeviceStore((s) =>
     deviceId ? s.historyLoadingByDevice[deviceId] : false
   );
+  const historyError = useDeviceStore((s) => (deviceId ? s.historyErrorByDevice[deviceId] : ''));
 
   const sendCommand = useDeviceStore((s) => s.sendCommand);
   const retryCommand = useDeviceStore((s) => s.retryCommand);
@@ -197,16 +200,28 @@ export const DeviceControlPanel: React.FC = () => {
   const loadDeviceHistory = useDeviceStore((s) => s.loadDeviceHistory);
 
   const [nameDraft, setNameDraft] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
 
   useEffect(() => {
     setNameDraft(selectedItem?.name ?? '');
+    setEditError(null);
   }, [selectedItem?.id, selectedItem?.name]);
 
+  const applyFurnitureUpdate = async (id: string, patch: Partial<Omit<FurnitureItem, 'id'>>) => {
+    setEditError(null);
+    try {
+      await updateFurnitureRemote(id, patch);
+    } catch (err) {
+      setEditError(toChineseErrorMessage(err, '保存家具修改失败'));
+    }
+  };
+
+  const deviceLoaded = Boolean(device);
   useEffect(() => {
-    if (deviceId) {
+    if (deviceId && deviceLoaded) {
       void loadDeviceHistory(deviceId);
     }
-  }, [deviceId, loadDeviceHistory]);
+  }, [deviceId, deviceLoaded, loadDeviceHistory]);
 
   // 1. Wall Inspector Card when a wall is selected in `编辑平面图` mode
   if (selectedWall) {
@@ -296,9 +311,9 @@ export const DeviceControlPanel: React.FC = () => {
     return (
       <section className="surface-card inspector-card">
         <div className="empty-placeholder">
-          {workspaceMode === 'edit_floorplan'
+          {editable
             ? '点选任意家具或墙体，即可在此调整尺寸、位置或移除'
-            : '在左侧列表或 3D 房间中点选一处设备，即可在此调节'}
+            : '在左侧列表或 3D 房间中点选一处设备，即可在此查看与调节'}
         </div>
       </section>
     );
@@ -317,16 +332,21 @@ export const DeviceControlPanel: React.FC = () => {
     (c) => c.type === 'boolean' && (c.key === 'power' || c.key === 'locked')
   );
   const primaryChecked = primaryBooleanSpec ? Boolean(device?.state[primaryBooleanSpec.key]) : false;
+  const deviceAllowed = device ? canControlDevice(user, device, selectedItem.category) : true;
 
-  const commitRename = () => {
+  const commitRename = async () => {
     const trimmed = nameDraft.trim();
     if (!trimmed || trimmed === selectedItem.name) {
       setNameDraft(selectedItem.name);
       return;
     }
-    updateFurniture(selectedItem.id, { name: trimmed });
-    if (device) {
-      void upsertDevice({ ...device, name: trimmed });
+    setEditError(null);
+    try {
+      await updateFurnitureRemote(selectedItem.id, { name: trimmed });
+      if (device) await upsertDevice({ ...device, name: trimmed });
+    } catch (err) {
+      setNameDraft(selectedItem.name);
+      setEditError(toChineseErrorMessage(err, '保存名称失败'));
     }
   };
 
@@ -343,21 +363,25 @@ export const DeviceControlPanel: React.FC = () => {
         </div>
 
         {device && primaryBooleanSpec && (
-          <button
-            type="button"
-            role="switch"
+          <Switch
             aria-label={primaryBooleanSpec.label}
-            aria-checked={primaryChecked}
-            disabled={!device.online || latestCommand?.status === 'loading'}
-            className={`main-power-switch ${primaryChecked ? `on-${accentTone}` : ''}`}
-            onClick={() =>
-              void sendCommand(device.deviceId, primaryBooleanSpec.key, !primaryChecked)
-            }
-          >
-            <span className="main-power-knob" />
-          </button>
+            checked={primaryChecked}
+            disabled={!device.online || !deviceAllowed}
+            loading={latestCommand?.status === 'loading'}
+            style={{ backgroundColor: primaryChecked ? strokeColor : undefined }}
+            onChange={(checked) => void sendCommand(device.deviceId, primaryBooleanSpec.key, checked)}
+          />
         )}
       </div>
+
+      {device && !deviceAllowed && (
+        <div className="cmd-inline-alert error">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <AlertCircle size={14} />
+            当前访客账号仅可操作客厅灯与窗帘，此设备为只读查看
+          </span>
+        </div>
+      )}
 
       {/* Transient Command Pending / 504 Timeout Retry Alert */}
       {latestCommand && latestCommand.status === 'loading' && (
@@ -397,9 +421,22 @@ export const DeviceControlPanel: React.FC = () => {
             manualOverrides={device.manualOverrides}
             headerBooleanKey={primaryBooleanSpec?.key ?? null}
             accentTone={accentTone}
-            disabled={!device.online || latestCommand?.status === 'loading'}
+            disabled={!device.online || !deviceAllowed || latestCommand?.status === 'loading'}
             onCommit={(capabilityKey, value) => void sendCommand(device.deviceId, capabilityKey, value)}
           />
+
+          {workspaceMode === 'control' && historyError && (
+            <div className="cmd-inline-alert error">
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                <AlertCircle size={14} />
+                {historyError}
+              </span>
+              <button type="button" className="retry-pill-btn" onClick={() => void loadDeviceHistory(device.deviceId)}>
+                <RefreshCw size={12} />
+                重试
+              </button>
+            </div>
+          )}
 
           {workspaceMode === 'control' && (
             <SmoothTrendChart
@@ -411,16 +448,19 @@ export const DeviceControlPanel: React.FC = () => {
           )}
         </>
       ) : (
-        workspaceMode === 'control' && (
+        !editable && (
           <div className="empty-placeholder" style={{ padding: '8px 0' }}>
-            此家具为静态陈设，切换到顶部「编辑平面图」可调整名称、位置与尺寸。
+            {canEditFloorplan(user)
+              ? '此家具为静态陈设，切换到顶部「编辑平面图」可调整名称、位置与尺寸。'
+              : '此家具为静态陈设，仅管理员可编辑空间参数。'}
           </div>
         )
       )}
 
-      {/* Full Property & Spatial Editor — ONLY visible in `编辑平面图` mode */}
-      {workspaceMode === 'edit_floorplan' && (
+      {/* Full Property & Spatial Editor — admin only in `编辑平面图` mode */}
+      {editable && (
         <div className="edit-mode-coords">
+          {editError && <div className="io-feedback error">{editError}</div>}
           <div className="edit-mode-coords-label">名称、房间与空间参数（支持 ⌘Z 撤销）</div>
 
           <div className="edit-coords-grid-2">
@@ -430,7 +470,7 @@ export const DeviceControlPanel: React.FC = () => {
                 type="text"
                 value={nameDraft}
                 onChange={(e) => setNameDraft(e.target.value)}
-                onBlur={commitRename}
+                onBlur={() => void commitRename()}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
                 }}
@@ -443,10 +483,12 @@ export const DeviceControlPanel: React.FC = () => {
                 value={selectedItem.roomId}
                 onChange={(e) => {
                   const nextRoomId = e.target.value;
-                  updateFurniture(selectedItem.id, { roomId: nextRoomId });
-                  if (device) {
-                    void upsertDevice({ ...device, roomId: nextRoomId });
-                  }
+                  setEditError(null);
+                  void updateFurnitureRemote(selectedItem.id, { roomId: nextRoomId })
+                    .then(async () => {
+                      if (device) await upsertDevice({ ...device, roomId: nextRoomId });
+                    })
+                    .catch((err) => setEditError(toChineseErrorMessage(err, '保存房间失败')));
                 }}
               >
                 {rooms.map((r) => (
@@ -465,11 +507,9 @@ export const DeviceControlPanel: React.FC = () => {
                 value={selectedItem.position[0]}
                 min={-4.8}
                 max={4.8}
-                onCommit={(x) =>
-                  updateFurniture(selectedItem.id, {
-                    position: [x, selectedItem.position[1], selectedItem.position[2]],
-                  })
-                }
+                onCommit={(x) => void applyFurnitureUpdate(selectedItem.id, {
+                  position: [x, selectedItem.position[1], selectedItem.position[2]],
+                })}
               />
             </div>
             <div className="edit-coord-field">
@@ -478,11 +518,9 @@ export const DeviceControlPanel: React.FC = () => {
                 value={selectedItem.position[1]}
                 min={0}
                 max={3.2}
-                onCommit={(y) =>
-                  updateFurniture(selectedItem.id, {
-                    position: [selectedItem.position[0], y, selectedItem.position[2]],
-                  })
-                }
+                onCommit={(y) => void applyFurnitureUpdate(selectedItem.id, {
+                  position: [selectedItem.position[0], y, selectedItem.position[2]],
+                })}
               />
             </div>
             <div className="edit-coord-field">
@@ -491,11 +529,9 @@ export const DeviceControlPanel: React.FC = () => {
                 value={selectedItem.position[2]}
                 min={-3.4}
                 max={3.4}
-                onCommit={(z) =>
-                  updateFurniture(selectedItem.id, {
-                    position: [selectedItem.position[0], selectedItem.position[1], z],
-                  })
-                }
+                onCommit={(z) => void applyFurnitureUpdate(selectedItem.id, {
+                  position: [selectedItem.position[0], selectedItem.position[1], z],
+                })}
               />
             </div>
           </div>
@@ -507,11 +543,20 @@ export const DeviceControlPanel: React.FC = () => {
                 value={selectedItem.dimensions[0]}
                 min={0.15}
                 max={6}
-                onCommit={(w) =>
-                  updateFurniture(selectedItem.id, {
-                    dimensions: [w, selectedItem.dimensions[1], selectedItem.dimensions[2]],
-                  })
-                }
+                onCommit={(w) => void applyFurnitureUpdate(selectedItem.id, {
+                  dimensions: [w, selectedItem.dimensions[1], selectedItem.dimensions[2]],
+                })}
+              />
+            </div>
+            <div className="edit-coord-field">
+              <label>高 (m)</label>
+              <CommitNumberInput
+                value={selectedItem.dimensions[1]}
+                min={0.05}
+                max={6}
+                onCommit={(h) => void applyFurnitureUpdate(selectedItem.id, {
+                  dimensions: [selectedItem.dimensions[0], h, selectedItem.dimensions[2]],
+                })}
               />
             </div>
             <div className="edit-coord-field">
@@ -520,11 +565,9 @@ export const DeviceControlPanel: React.FC = () => {
                 value={selectedItem.dimensions[2]}
                 min={0.1}
                 max={6}
-                onCommit={(d) =>
-                  updateFurniture(selectedItem.id, {
-                    dimensions: [selectedItem.dimensions[0], selectedItem.dimensions[1], d],
-                  })
-                }
+                onCommit={(d) => void applyFurnitureUpdate(selectedItem.id, {
+                  dimensions: [selectedItem.dimensions[0], selectedItem.dimensions[1], d],
+                })}
               />
             </div>
             <div className="edit-coord-field">
@@ -532,11 +575,9 @@ export const DeviceControlPanel: React.FC = () => {
               <CommitNumberInput
                 value={formatOrientationDegrees(selectedItem.rotationY)}
                 step={15}
-                onCommit={(deg) =>
-                  updateFurniture(selectedItem.id, {
-                    rotationY: degreesToCanonicalRad(deg),
-                  })
-                }
+                onCommit={(deg) => void applyFurnitureUpdate(selectedItem.id, {
+                  rotationY: degreesToCanonicalRad(deg),
+                })}
               />
             </div>
           </div>
@@ -544,7 +585,10 @@ export const DeviceControlPanel: React.FC = () => {
           <button
             type="button"
             className="btn-delete-entity"
-            onClick={() => deleteFurniture(selectedItem.id)}
+            onClick={() => {
+              setEditError(null);
+              void deleteFurnitureRemote(selectedItem.id).catch((err) => setEditError(toChineseErrorMessage(err, '移除失败')));
+            }}
           >
             <Trash2 size={13} />
             <span>移除该项（可撤销）</span>

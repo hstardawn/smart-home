@@ -341,6 +341,7 @@ export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
           <Html
             position={[0, h * 0.5 + 0.36, 0]}
             center
+            zIndexRange={[20, 0]}
             style={{ pointerEvents: 'none' }}
           >
             <div className="floating-device-callout">

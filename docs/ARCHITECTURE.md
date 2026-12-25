@@ -1,0 +1,167 @@
+# 灵境智居 Smart Home 架构设计
+
+## 1. 目标与边界
+
+面向单个家庭的可运行 Web 系统，完整闭环为：登录 → 建图/布家具 → 设备控制 → 场景联动 → 环境自适应/智能管家 → 实时反馈与恢复。真实硬件、移动端、多租户不在本期范围。
+
+### 3D 选型
+
+选用 **Three.js 0.170（MIT，GitHub 约 12.2 万星）+ React Three Fiber（MIT，约 3.4 万星）+ Drei + Zustand**。2D 画布共享同一份米制坐标模型，通过投影切换 2D/3D。课程材料中的 `lohith9/Home_View` 仅 4 星且无许可证，不作为代码来源；保留其“同一数据源双视图”的思想，但独立实现。界面使用 React 18 + Ant Design 5 + Vite。
+
+### 后端技术栈
+
+Go 1.26 + Gin + GORM + GORM Gen + PostgreSQL 17 + WebSocket。参考 Argo 项目：`cmd/server` 仅作为 composition root，`cmd/gen` 只生成查询代码，内部按 `auth/model/data/device/control/strategy/presentation` 分层，依赖只向下流动。
+
+```text
+React/AntD/R3F ──REST/WS──▶ presentation
+                              │
+                              ├─▶ auth（认证、角色矩阵）
+                              ├─▶ strategy（意图/温控/仲裁/习惯）
+                              ├─▶ control（命令/场景/重试/广播）
+                              │      └─▶ device（能力校验/模拟器/故障注入）
+                              └─▶ data（GORM Gen 查询/事务）
+                                        └─▶ PostgreSQL
+```
+
+策略层只输出 `CommandPlan`，不能直接写数据库或调用驱动；设备层不感知用户、房间和策略；状态变更在事务提交后由控制层发布事件。WebSocket 协议为“快照 + 增量 + 单调 stateVersion”，重连时先缓冲增量再拉取快照，丢弃旧版本并重放新版本。
+
+## 2. 数据模型
+
+- `users`：用户名、bcrypt 密码、admin/member/guest、允许房间。
+- `device_types`：类型编码、名称、类别、图标、`model_key`、默认尺寸、JSONB `capabilities`；新增普通类型只写配置。
+- `floorplans`：整份 `layout_data`（rooms/walls/furniture）与版本。房间/家具 CRUD 和批量导入通过数据层事务读取-修改-写回，保持唯一数据源。
+- `devices`：设备状态、能力、`state_version`、`manual_overrides`、在线状态。
+- `device_histories`：24 小时指标曲线。
+- `device_commands`：全局唯一 `request_id`、能力、目标值、来源、状态、重试次数、错误。
+- `scenes`：条件与 JSONB 动作集（含 `delayMs`）。
+- `scene_executions` / `scene_action_executions`：场景与每个动作的持久化状态，服务重启后 overdue 动作继续执行。
+- `environment_readings`：房间温度、湿度、光照、人体存在、传感器状态。
+- `strategy_configs`：可热更新的温控/阈值/锁定/无人关闭参数。
+- `automation_rules`：习惯采纳或手工规则。
+- `habit_suggestions`：跨日期覆盖率挖掘结果、拒绝抑制。
+- `operation_logs`：成员隔离的手动操作历史。
+- `nl_sessions`：多轮会话上下文（房间/设备/上次动作）。
+
+## 3. 权限矩阵
+
+| 能力 | admin | member | guest |
+|---|---:|---:|---:|
+| 查看户型、设备、环境 | ✓ | ✓ | ✓ |
+| 普通设备控制、自然语言、场景触发 | ✓ | ✓ | 仅客厅灯/窗帘 |
+| 敏感场景（离家/睡眠） | ✓ | ✓ | ✗ |
+| 编辑户型、家具增删改/导入 | ✓ | ✗ | ✗ |
+| 设备类型、阈值配置、规则、故障注入 | ✓ | ✗ | ✗ |
+
+认证使用 HS256 JWT，`/api/auth/login` 与 `/healthz` 公开；其余 REST 需 `Authorization: Bearer`，WebSocket 使用 `?token=`。JWT 密钥由 `JWT_SECRET` 注入，缺失时进程内随机生成。
+
+## 4. REST / WS 契约
+
+- `POST /api/auth/login`，`GET /api/auth/me`
+- `GET|PUT /api/floorplan`
+- `GET|POST /api/rooms`，`PUT|DELETE /api/rooms/:id`
+- `GET|POST /api/furniture`，`PUT|DELETE /api/furniture/:id`
+- `POST /api/furniture/import`（JSON/CSV），`GET /api/furniture/export?format=json|csv`
+- `GET|POST|PUT|DELETE /api/furniture-types[/:code]`
+- `GET /api/devices`（别名 `/snapshot`），`PUT|DELETE /api/devices/:id`
+- `POST /api/devices/:id/commands`（兼容 `/command`）：`{requestId, capabilityKey, value, source?}`；支持幂等、失败重试、504 超时回执
+- `GET /api/devices/:id/state-logs`（兼容 `/history?range=24h`）
+- `POST /api/devices/:id/fault`：`{mode:"timeout"|"offline"|"none", failCount}`，admin
+- `GET|POST /api/scenes`，`PUT|DELETE /api/scenes/:id`，`POST /api/scenes/:id/trigger`（兼容 `/activate`）
+- `GET /api/scene-executions/:id`
+- `GET /api/env/latest`，`PUT /api/env/:roomId`，`POST /api/env/evaluate`
+- `GET|PUT /api/configs`
+- `GET|POST|PUT|DELETE /api/automations[/:id]`
+- `POST /api/nl/command`，`POST /api/confirmations/:token`
+- `GET /api/butler/suggestions`，`POST /api/butler/mine`，`POST /api/butler/suggestions/:id/action`
+- `WS /ws/state?token=...`：`device_state_delta`、`env_updated`、`scene_progress`
+
+## 5. 关键算法
+
+### F5 动态温控
+保持 `strategy.EvaluateThermal` 的 1℃ 滞回、季节区间、湿度/室外修正、传感器离线与最小启停保护；返回目标温度、模式、是否启停及中文解释。场景触发必须经此函数。
+
+### E1 五级仲裁
+`P0 安全保护 > P1 用户/手动接管 > P2 家庭模式 > P3 环境舒适 > P4 节能/习惯`。手动控制成功后在设备 `manualOverrides` 写入 `(capability, expiresAt)`，默认 30 分钟；仲裁只让位该能力，例如调亮度不阻止色温自动策略。离家模式抑制低照度补光；无人超时关灯；高湿优先除湿；无变化时不重复下发。
+
+### E3 自然语言
+解析 `{room, device, action, parameter}`；支持“客厅空调调到 26 度”、房间歧义选项、会话指代（“关掉它”“再高一点”）；门锁解锁等危险操作必须单次有效、60 秒过期的二次确认；所有值经能力白名单和值域校验；可选 OpenAI-compatible LLM 不可用时自动走确定性规则降级。
+
+### E4 习惯挖掘
+以用户隔离，按最近有效观察日统计：同一设备+能力+相近时间窗（±30 分钟）+目标值，每个日期最多计一次。覆盖率 = 命中日期 / 有效观察日期；≥70% 且命中≥3 天生成建议，提供“为什么”的覆盖率依据；相同 pattern 去重，拒绝后在冷却期抑制。
+
+## 6. 部署与非功能
+
+- `docker compose up -d --build`：PostgreSQL + Go API + Nginx/React。
+- `SEED_MODE=demo|blank` 双数据集；demo 含三室户型、设备、场景、环境、阈值、示范习惯日志。
+- 50 件家具压力开关用于前端 FPS 观测；命令校验和状态更新目标 ≤1s。
+- 所有敏感值走环境变量，`.env.example` 只放占位值。Nginx 同源代理 `/api` 和 `/ws`。
+- 测试层次：Go 单元/集成（含竞态）、Vitest、Node 端到端 API/WS 冒烟、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 检查。
+
+## 7. 数据库 ER 图
+
+```mermaid
+erDiagram
+  USERS ||--o{ OPERATION_LOGS : writes
+  USERS ||--o{ HABIT_SUGGESTIONS : owns
+  USERS ||--o{ NL_SESSIONS : has
+  DEVICE_TYPES ||--o{ DEVICES : instantiates
+  FLOORPLANS ||--o{ DEVICES : located_in
+  DEVICES ||--o{ DEVICE_HISTORIES : records
+  DEVICES ||--o{ DEVICE_COMMANDS : receives
+  SCENES ||--o{ SCENE_EXECUTIONS : runs
+  SCENE_EXECUTIONS ||--o{ SCENE_ACTION_EXECUTIONS : contains
+  SCENES ||--o{ SCENE_ACTION_EXECUTIONS : defines
+  HABIT_SUGGESTIONS ||--o| AUTOMATION_RULES : accepted_as
+  ROOMS ||--|| ENVIRONMENT_READINGS : reports
+  STRATEGY_CONFIGS }o--|| AUTOMATION_RULES : parameterizes
+```
+
+`floorplans.layout_data` 保存房间、墙体、家具的规范化 JSON，家具的 `deviceId` 仅作逻辑关联；设备实时状态保存在 `devices`，空间编辑与设备状态分属两个事务域，通过 ID 和 `state_version` 保持一致。
+
+## 8. 场景执行时序
+
+```mermaid
+sequenceDiagram
+  participant UI as React 展示层
+  participant API as Gin API
+  participant Strat as StrategyEngine
+  participant Ctrl as SceneExecutor / CommandService
+  participant Dev as DeviceDriver
+  participant DB as PostgreSQL
+  participant WS as WebSocket
+  UI->>API: POST /api/scenes/home/trigger + env
+  API->>Strat: planScene(scene, env, snapshot, configs)
+  Strat-->>API: 标准动作集 + 动态温控依据
+  API->>Ctrl: triggerScene(plan, actor)
+  Ctrl->>DB: 创建 execution + action_executions
+  loop due actions
+    Ctrl->>Dev: execute(device, capability, value, requestId)
+    Dev-->>Ctrl: accepted / timeout
+    Ctrl->>DB: 更新 action/execution + device state/version
+    Ctrl->>WS: scene_progress / device_state_delta
+  end
+  API-->>UI: executionId + status + reason
+```
+
+## 9. 状态同步时序
+
+```mermaid
+sequenceDiagram
+  participant WS as WebSocket
+  participant Store as Zustand DeviceStore
+  participant REST as REST Snapshot
+  WS-->>Store: delta(v=10) while reconnecting
+  Store->>Store: 进入 snapshot buffering
+  Store->>REST: GET /api/devices/snapshot
+  REST-->>Store: snapshot(v=9)
+  Store->>Store: 应用快照，丢弃 <=9，重放 >9 的增量
+  WS-->>Store: 后续 delta(v=11)
+  Store->>Store: 单调版本校验后合并并通知 3D/列表/面板
+```
+
+## 10. 故障恢复
+
+- 单条命令：`request_id` 唯一；失败记录保留，可用相同载荷重试；不同载荷复用 ID 返回 409。
+- 场景：执行记录与每个动作同时入库；服务启动扫描 `pending` 且 `scheduled_at <= now` 的动作继续执行。
+- WebSocket：指数退避重连；断线快照补齐，不会用旧快照覆盖较新设备状态。
+- 配置与设备类型：数据库为唯一来源，新增类型和阈值不要求重新编译前端或后端。
