@@ -12,6 +12,22 @@ import (
 
 func registerEnvironmentRoutes(api *gin.RouterGroup, svc *control.Service, _ *auth.Service) {
 	admin := auth.RequireRoles(auth.RoleAdmin)
+	api.GET("/env/simulation", func(c *gin.Context) {
+		c.JSON(http.StatusOK, svc.EnvironmentSimulationState())
+	})
+	api.PUT("/env/simulation", admin, func(c *gin.Context) {
+		var patch control.EnvironmentSimulationPatch
+		if err := c.ShouldBindJSON(&patch); err != nil {
+			bad(c, err)
+			return
+		}
+		state, err := svc.UpdateEnvironmentSimulation(patch)
+		if err != nil {
+			respondError(c, err)
+			return
+		}
+		c.JSON(http.StatusOK, state)
+	})
 	api.GET("/env/latest", func(c *gin.Context) {
 		result, err := svc.LatestEnvironment(c.Request.Context())
 		if err == nil {

@@ -68,6 +68,9 @@ type Store interface {
 
 	CreateOperationLog(context.Context, *model.OperationLogRecord) error
 	ListOperationLogs(context.Context, uint, time.Time) ([]model.OperationLogRecord, error)
+	RecentOperationLogs(context.Context, int) ([]model.OperationLogRecord, error)
+	RecentSceneExecutions(context.Context, int) ([]model.SceneExecutionRecord, error)
+	SceneExecutionDevices(context.Context, []uint) (map[uint][]string, error)
 	GetNLSession(context.Context, uint, string) (*model.NLSessionDTO, error)
 	SaveNLSession(context.Context, model.NLSessionDTO) error
 	CreateConfirmation(context.Context, *model.ConfirmationRecord) error
@@ -101,6 +104,13 @@ type Service struct {
 	commandMu    sync.Mutex
 	sceneMu      sync.Mutex
 	automationMu sync.Mutex
+	simMu        sync.Mutex
+	simStepMu    sync.Mutex
+	simEnabled   bool
+	simInterval  time.Duration
+	simUpdatedAt string
+	simWorkerCtx context.Context
+	simCancel    context.CancelFunc
 }
 
 func New(store Store, broadcast BroadcastFunc) *Service {
@@ -111,7 +121,10 @@ func NewWithClock(store Store, broadcast BroadcastFunc, now func() time.Time) *S
 	if now == nil {
 		now = time.Now
 	}
-	return &Service{store: store, sim: device.NewSimulator(), broadcast: broadcast, now: now}
+	return &Service{
+		store: store, sim: device.NewSimulator(), broadcast: broadcast, now: now,
+		simEnabled: true, simInterval: defaultEnvironmentSimulationInterval,
+	}
 }
 
 func (s *Service) StartWorkers(ctx context.Context, envInterval, sceneInterval time.Duration) {
@@ -121,6 +134,14 @@ func (s *Service) StartWorkers(ctx context.Context, envInterval, sceneInterval t
 	if sceneInterval <= 0 {
 		sceneInterval = 250 * time.Millisecond
 	}
+	s.simMu.Lock()
+	if s.simCancel != nil {
+		s.simCancel()
+		s.simCancel = nil
+	}
+	s.simWorkerCtx = ctx
+	s.startEnvironmentSimulationLocked()
+	s.simMu.Unlock()
 	go func() {
 		_ = s.ProcessPendingScenes(ctx)
 		ticker := time.NewTicker(sceneInterval)
@@ -237,31 +258,7 @@ func manualOverrideUntil(value string, now time.Time) (time.Time, bool) {
 }
 
 func deviceKind(d *model.DeviceDTO) string {
-	hasCap := func(key string) bool {
-		for _, c := range d.Capabilities {
-			if c.Key == key {
-				return true
-			}
-		}
-		return false
-	}
-	name := strings.ToLower(d.Name + d.DeviceType + d.DeviceID)
-	switch {
-	case hasCap("locked") || strings.Contains(name, "lock") || strings.Contains(name, "门锁"):
-		return "lock"
-	case hasCap("targetTemp") || strings.Contains(name, "空调") || strings.Contains(name, "ac"):
-		return "ac"
-	case hasCap("openness") || strings.Contains(name, "窗帘") || strings.Contains(name, "curtain"):
-		return "curtain"
-	case hasCap("brightness") || strings.Contains(name, "灯") || strings.Contains(name, "light"):
-		return "light"
-	case strings.Contains(name, "湿") || strings.Contains(name, "humid"):
-		return "humidifier"
-	case hasCap("power"):
-		return "appliance"
-	default:
-		return "other"
-	}
+	return resolveDeviceKind(d, nil)
 }
 
 func decodeValue(raw model.JSON) any {

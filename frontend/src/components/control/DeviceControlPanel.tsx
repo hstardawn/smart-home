@@ -166,6 +166,7 @@ const SmoothTrendChart: React.FC<{
 export const DeviceControlPanel: React.FC = () => {
   const workspaceMode = useThemeStore((s) => s.workspaceMode);
   const user = useAuthStore((s) => s.user);
+  const controlsFrozen = workspaceMode === 'edit_floorplan';
   const editable = workspaceMode === 'edit_floorplan' && canEditFloorplan(user);
 
   const rooms = useFloorplanStore((s) => s.rooms);
@@ -366,13 +367,23 @@ export const DeviceControlPanel: React.FC = () => {
           <Switch
             aria-label={primaryBooleanSpec.label}
             checked={primaryChecked}
-            disabled={!device.online || !deviceAllowed}
+            disabled={controlsFrozen || !device.online || !deviceAllowed}
             loading={latestCommand?.status === 'loading'}
+            title={controlsFrozen ? '编辑模式中，退出后控制' : undefined}
             style={{ backgroundColor: primaryChecked ? strokeColor : undefined }}
             onChange={(checked) => void sendCommand(device.deviceId, primaryBooleanSpec.key, checked)}
           />
         )}
       </div>
+
+      {controlsFrozen && (
+        <div className="cmd-inline-alert error" role="status">
+          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <AlertCircle size={14} />
+            编辑模式中，退出后控制
+          </span>
+        </div>
+      )}
 
       {device && !deviceAllowed && (
         <div className="cmd-inline-alert error">
@@ -403,6 +414,8 @@ export const DeviceControlPanel: React.FC = () => {
             <button
               type="button"
               className="retry-pill-btn"
+              disabled={controlsFrozen}
+              title={controlsFrozen ? '编辑模式中，退出后控制' : undefined}
               onClick={() => void retryCommand(latestCommand.requestId)}
             >
               <RefreshCw size={12} />
@@ -421,7 +434,7 @@ export const DeviceControlPanel: React.FC = () => {
             manualOverrides={device.manualOverrides}
             headerBooleanKey={primaryBooleanSpec?.key ?? null}
             accentTone={accentTone}
-            disabled={!device.online || !deviceAllowed || latestCommand?.status === 'loading'}
+            disabled={controlsFrozen || !device.online || !deviceAllowed || latestCommand?.status === 'loading'}
             onCommit={(capabilityKey, value) => void sendCommand(device.deviceId, capabilityKey, value)}
           />
 

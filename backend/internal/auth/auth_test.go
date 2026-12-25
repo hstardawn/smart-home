@@ -71,3 +71,10 @@ func TestJWTSecretIsRandomWhenUnsetAndHS256(t *testing.T) {
 		t.Fatalf("wrong password error=%v", err)
 	}
 }
+
+func TestJWTSecretRejectsShortExplicitValue(t *testing.T) {
+	repo := memoryUsers{}
+	if _, err := New(repo, "short-secret"); err == nil || !strings.Contains(err.Error(), "32") {
+		t.Fatalf("short explicit JWT secret should be rejected, got %v", err)
+	}
+}

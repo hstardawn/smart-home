@@ -3,25 +3,59 @@ import * as THREE from 'three';
 import { Canvas, useFrame, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Grid, Html, OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
-import { MousePointer2, PenTool, Redo2, RotateCw, Trash2, Undo2, X } from 'lucide-react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  MousePointer2,
+  PenTool,
+  Redo2,
+  RotateCw,
+  Trash2,
+  Undo2,
+  X,
+} from 'lucide-react';
 import { roundMeters, wallToThreeGeometry } from '../../adapters/home3dAdapter';
 import { canEditFloorplan, useAuthStore } from '../../stores/useAuthStore';
 import { useDeviceStore } from '../../stores/useDeviceStore';
 import { useFloorplanStore } from '../../stores/useFloorplanStore';
+import { useHomeManagementStore } from '../../stores/useHomeManagementStore';
 import {
   useThemeStore,
   type CameraProjectionMode,
   type ThemeMode,
 } from '../../stores/useThemeStore';
 import type { RoomDef, WallSegment } from '../../types/schema';
-import { snapWallPoint, type WallSnapKind } from '../../utils/spatial';
+import {
+  auditFloorplanSpatial,
+  computeExteriorWindowSpans,
+  computeRoomFocusPose,
+  findRoomAtPoint,
+  getFloorplanBounds,
+  snapWallPoint,
+  summarizeRoomDevices,
+  summarizeRoomEnvironment,
+  type CameraFocusPose,
+  type PlanBounds,
+  type SpatialIssue,
+  type WallSnapKind,
+} from '../../utils/spatial';
 import { FurnitureNode3D } from './FurnitureNode3D';
+import '../../styles/scene-v2.css';
 
 // Pre-allocated module-level scratch math objects (ZERO runtime allocations during drag or zoom)
 const PLANE_UP = new THREE.Vector3(0, 1, 0);
 const SCRATCH_DRAG_PLANE = new THREE.Plane();
 const SCRATCH_HIT_PT = new THREE.Vector3();
 const SCRATCH_ZOOM_OFFSET = new THREE.Vector3();
+const SCRATCH_FOCUS_TARGET = new THREE.Vector3();
+const SCRATCH_FOCUS_POSITION = new THREE.Vector3();
+
+interface FocusRequest {
+  tick: number;
+  pose: CameraFocusPose;
+}
 
 /**
  * Triggers R3F `invalidate()` under `frameloop="demand"` whenever
@@ -74,14 +108,17 @@ const CameraRigController: React.FC<{
   projection: CameraProjectionMode;
   resetTick: number;
   zoomImpulse: { tick: number; delta: number };
-}> = ({ controlsRef, projection, resetTick, zoomImpulse }) => {
+  focusRequest: FocusRequest | null;
+  focusActiveRef: React.MutableRefObject<boolean>;
+}> = ({ controlsRef, projection, resetTick, zoomImpulse, focusRequest, focusActiveRef }) => {
   const camera = useThree((s) => s.camera);
   const invalidate = useThree((s) => s.invalidate);
 
   // Reset pose ONLY when projection switches or user clicks "重置视角"
   useEffect(() => {
+    focusActiveRef.current = false;
     if (projection === '2d') {
-      camera.position.set(0, 14.2, 0.01);
+      camera.position.set(0, 16.2, 0.01);
     } else {
       camera.position.set(7.2, 13.8, 9.5);
     }
@@ -92,11 +129,12 @@ const CameraRigController: React.FC<{
       camera.lookAt(0, 0.3, 0);
     }
     invalidate();
-  }, [camera, controlsRef, projection, resetTick, invalidate]);
+  }, [camera, controlsRef, projection, resetTick, invalidate, focusActiveRef]);
 
   // Angle-preserving dolly zoom when user clicks `+` or `−`
   useEffect(() => {
     if (zoomImpulse.tick === 0) return;
+    focusActiveRef.current = false;
     const target = controlsRef.current?.target ?? SCRATCH_ZOOM_OFFSET.set(0, 0.3, 0);
     SCRATCH_ZOOM_OFFSET.copy(camera.position).sub(target);
     const currentDist = SCRATCH_ZOOM_OFFSET.length();
@@ -107,74 +145,238 @@ const CameraRigController: React.FC<{
     camera.position.copy(target).add(SCRATCH_ZOOM_OFFSET);
     controlsRef.current?.update();
     invalidate();
-  }, [camera, controlsRef, zoomImpulse, invalidate]);
+  }, [camera, controlsRef, zoomImpulse, invalidate, focusActiveRef]);
+
+  useEffect(() => {
+    if (!focusRequest || focusRequest.tick === 0) return;
+    SCRATCH_FOCUS_TARGET.set(...focusRequest.pose.target);
+    SCRATCH_FOCUS_POSITION.set(...focusRequest.pose.position);
+    focusActiveRef.current = true;
+    invalidate();
+  }, [focusRequest, invalidate, focusActiveRef]);
+
+  // Smooth room/issue focus. All vectors are module-scoped; zero allocations per frame.
+  useFrame((_state, delta) => {
+    if (!focusActiveRef.current) return;
+    const controls = controlsRef.current;
+    if (!controls) return;
+    const alpha = 1 - Math.exp(-Math.min(delta, 0.05) * 7);
+    camera.position.lerp(SCRATCH_FOCUS_POSITION, alpha);
+    controls.target.lerp(SCRATCH_FOCUS_TARGET, alpha);
+    controls.update();
+
+    if (
+      camera.position.distanceToSquared(SCRATCH_FOCUS_POSITION) < 0.0004 &&
+      controls.target.distanceToSquared(SCRATCH_FOCUS_TARGET) < 0.0004
+    ) {
+      camera.position.copy(SCRATCH_FOCUS_POSITION);
+      controls.target.copy(SCRATCH_FOCUS_TARGET);
+      controls.update();
+      focusActiveRef.current = false;
+    }
+    invalidate();
+  });
 
   return null;
 };
 
-const RoomOakFloor: React.FC<{ room: RoomDef; theme: ThemeMode }> = React.memo(({ room, theme }) => {
+const DAY_FLOOR_PALETTE = ['#d9be9f', '#c9ac88', '#e0c8ab', '#ccb79d'];
+const NIGHT_FLOOR_PALETTE = ['#4c3e31', '#41362a', '#544537', '#3c332a'];
+
+const RoomOakFloor: React.FC<{
+  room: RoomDef;
+  index: number;
+  theme: ThemeMode;
+  isPlan: boolean;
+  isSelected: boolean;
+  onDoubleClick: (room: RoomDef) => void;
+}> = React.memo(({ room, index, theme, isPlan, isSelected, onDoubleClick }) => {
   const width = room.bounds.maxX - room.bounds.minX;
   const depth = room.bounds.maxZ - room.bounds.minZ;
   const cx = (room.bounds.minX + room.bounds.maxX) * 0.5;
   const cz = (room.bounds.minZ + room.bounds.maxZ) * 0.5;
-  const floorColor = theme === 'night' ? '#4a3c2e' : room.color || '#dec5a4';
+  const floorColor = useMemo(() => {
+    const palette = theme === 'night' ? NIGHT_FLOOR_PALETTE : DAY_FLOOR_PALETTE;
+    const base = new THREE.Color(theme === 'night' ? '#4a3c2e' : room.color || '#dec5a4');
+    const tone = new THREE.Color(palette[index % palette.length]);
+    base.lerp(tone, theme === 'night' ? 0.5 : 0.36);
+    return `#${base.getHexString()}`;
+  }, [room.color, index, theme]);
+
+  const borderColor = isSelected ? '#e59a3c' : theme === 'night' ? '#738095' : '#9f907b';
+  const borderOpacity = isSelected ? 0.92 : 0.22;
 
   return (
-    <mesh position={[cx, 0.005, cz]} rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
-      <planeGeometry args={[width, depth]} />
-      <meshStandardMaterial color={floorColor} roughness={0.78} metalness={0.03} />
-    </mesh>
+    <group position={[cx, 0, cz]}>
+      <mesh
+        position={[0, 0.005, 0]}
+        rotation={[-Math.PI / 2, 0, 0]}
+        receiveShadow
+        onDoubleClick={(e) => {
+          e.stopPropagation();
+          onDoubleClick(room);
+        }}
+      >
+        <planeGeometry args={[width, depth]} />
+        <meshStandardMaterial
+          color={floorColor}
+          roughness={0.74}
+          metalness={0.02}
+          emissive={isSelected ? '#e59a3c' : '#000000'}
+          emissiveIntensity={isSelected ? (theme === 'night' ? 0.16 : 0.08) : 0}
+        />
+      </mesh>
+
+      {(isSelected || isPlan) && (
+        <group position={[0, 0.026, 0]}>
+          {[
+            [0, depth * 0.5, width + 0.02, 0.018],
+            [0, -depth * 0.5, width + 0.02, 0.018],
+            [width * 0.5, 0, 0.018, depth + 0.02],
+            [-width * 0.5, 0, 0.018, depth + 0.02],
+          ].map(([x, z, sx, sz], edgeIndex) => (
+            <mesh key={edgeIndex} position={[x, 0, z]}>
+              <boxGeometry args={[sx, 0.008, sz]} />
+              <meshBasicMaterial color={borderColor} transparent opacity={borderOpacity} />
+            </mesh>
+          ))}
+        </group>
+      )}
+    </group>
   );
 });
 RoomOakFloor.displayName = 'RoomOakFloor';
 
+const ExteriorWindow: React.FC<{
+  center: number;
+  width: number;
+  wallHeight: number;
+  wallThickness: number;
+  theme: ThemeMode;
+}> = React.memo(({ center, width, wallHeight, wallThickness, theme }) => {
+  const isNight = theme === 'night';
+  const glassHeight = Math.min(0.6, wallHeight * 0.62);
+  const frameColor = isNight ? '#9ba7b8' : '#f9f7f2';
+  const glassColor = isNight ? '#6f93b7' : '#9ac8e2';
+
+  return (
+    <group position={[center, 0.03, 0]}>
+      <mesh>
+        <boxGeometry args={[width, glassHeight, wallThickness + 0.036]} />
+        <meshStandardMaterial
+          color={glassColor}
+          transparent
+          opacity={isNight ? 0.38 : 0.44}
+          roughness={0.14}
+          metalness={0.18}
+          depthWrite={false}
+        />
+      </mesh>
+      {[
+        { pos: [-width * 0.5 - 0.022, 0, 0] as [number, number, number], size: [0.045, glassHeight + 0.09, wallThickness + 0.062] as [number, number, number] },
+        { pos: [width * 0.5 + 0.022, 0, 0] as [number, number, number], size: [0.045, glassHeight + 0.09, wallThickness + 0.062] as [number, number, number] },
+        { pos: [0, glassHeight * 0.5 + 0.022, 0] as [number, number, number], size: [width + 0.09, 0.045, wallThickness + 0.062] as [number, number, number] },
+        { pos: [0, -glassHeight * 0.5 - 0.022, 0] as [number, number, number], size: [width + 0.09, 0.045, wallThickness + 0.062] as [number, number, number] },
+      ].map((part, partIndex) => (
+        <mesh key={partIndex} position={part.pos} castShadow>
+          <boxGeometry args={part.size} />
+          <meshStandardMaterial color={frameColor} roughness={0.42} metalness={0.12} />
+        </mesh>
+      ))}
+      {width > 1.45 && (
+        <mesh castShadow>
+          <boxGeometry args={[0.03, glassHeight, wallThickness + 0.05]} />
+          <meshStandardMaterial color={frameColor} roughness={0.42} metalness={0.12} />
+        </mesh>
+      )}
+    </group>
+  );
+});
+ExteriorWindow.displayName = 'ExteriorWindow';
+
 const ArchitecturalWall: React.FC<{
   wall: WallSegment;
   theme: ThemeMode;
+  isPlan: boolean;
+  floorplanBounds: PlanBounds;
   isSelected: boolean;
   canSelect: boolean;
   onSelect: (wallId: string) => void;
-}> = React.memo(({ wall, theme, isSelected, canSelect, onSelect }) => {
+}> = React.memo(({ wall, theme, isPlan, floorplanBounds, isSelected, canSelect, onSelect }) => {
   const [hovered, setHovered] = useState(false);
   const invalidate = useThree((s) => s.invalidate);
   const geo = useMemo(() => wallToThreeGeometry(wall), [wall]);
+  const windowSpans = useMemo(
+    () => (isPlan ? [] : computeExteriorWindowSpans(wall, floorplanBounds)),
+    [wall, floorplanBounds, isPlan]
+  );
 
   useEffect(() => {
     invalidate();
-  }, [hovered, isSelected, invalidate]);
+  }, [hovered, isSelected, isPlan, invalidate]);
 
   const displayHeight = Math.min(wall.height, 0.85);
-  const baseColor = theme === 'night' ? '#252c38' : '#faf8f3';
+  const isNight = theme === 'night';
+  const baseColor = isPlan
+    ? isNight ? '#7b8799' : '#3f4a59'
+    : isNight ? '#2a323f' : '#f7f4ed';
   const wallColor = isSelected
     ? '#e59a3c'
     : hovered && canSelect
-      ? theme === 'night'
-        ? '#364153'
-        : '#f2eadc'
+      ? isPlan ? '#586779' : isNight ? '#364153' : '#f2eadc'
       : baseColor;
+  const capColor = isSelected
+    ? '#f1b05a'
+    : isPlan
+      ? isNight ? '#aab5c5' : '#202b38'
+      : isNight ? '#3d4859' : '#d8d2c6';
+  const skirtingColor = isPlan
+    ? isNight ? '#69768a' : '#2d3745'
+    : isNight ? '#1f2631' : '#e2ddd3';
 
   return (
-    <group position={[geo.center[0], displayHeight / 2, geo.center[2]]} rotation={[0, geo.rotationY, 0]}>
-      <mesh
-        castShadow
-        receiveShadow
-        onPointerOver={(e) => {
-          if (!canSelect) return;
-          e.stopPropagation();
-          setHovered(true);
-        }}
-        onPointerOut={() => {
-          if (hovered) setHovered(false);
-        }}
-        onPointerDown={(e) => {
-          if (!canSelect || e.button !== 0) return;
-          e.stopPropagation();
-          onSelect(wall.id);
-        }}
-      >
+    <group
+      position={[geo.center[0], displayHeight / 2, geo.center[2]]}
+      rotation={[0, geo.rotationY, 0]}
+      onPointerOver={(e) => {
+        if (!canSelect) return;
+        e.stopPropagation();
+        setHovered(true);
+      }}
+      onPointerOut={() => {
+        if (hovered) setHovered(false);
+      }}
+      onPointerDown={(e) => {
+        if (!canSelect || e.button !== 0) return;
+        e.stopPropagation();
+        onSelect(wall.id);
+      }}
+    >
+      <mesh castShadow receiveShadow>
         <boxGeometry args={[geo.length, displayHeight, wall.thickness]} />
-        <meshStandardMaterial color={wallColor} roughness={0.82} metalness={0.02} />
+        <meshStandardMaterial color={wallColor} roughness={isPlan ? 0.9 : 0.78} metalness={0.02} />
       </mesh>
+
+      {/* Wall coping + skirting give the cutaway readable architectural thickness. */}
+      <mesh position={[0, displayHeight * 0.5 + 0.025, 0]} castShadow receiveShadow>
+        <boxGeometry args={[geo.length + 0.028, 0.05, wall.thickness + 0.038]} />
+        <meshStandardMaterial color={capColor} roughness={0.64} metalness={0.04} />
+      </mesh>
+      <mesh position={[0, -displayHeight * 0.5 + 0.045, 0]} receiveShadow>
+        <boxGeometry args={[geo.length, 0.09, wall.thickness + 0.026]} />
+        <meshStandardMaterial color={skirtingColor} roughness={0.72} />
+      </mesh>
+
+      {windowSpans.map((span, index) => (
+        <ExteriorWindow
+          key={index}
+          center={span.center}
+          width={span.width}
+          wallHeight={displayHeight}
+          wallThickness={wall.thickness}
+          theme={theme}
+        />
+      ))}
 
       {isSelected && (
         <Html position={[0, displayHeight * 0.5 + 0.28, 0]} center zIndexRange={[20, 0]} style={{ pointerEvents: 'none' }}>
@@ -188,6 +390,127 @@ const ArchitecturalWall: React.FC<{
   );
 });
 ArchitecturalWall.displayName = 'ArchitecturalWall';
+
+const PlanDimensions: React.FC<{ bounds: PlanBounds & { width: number; depth: number }; theme: ThemeMode }> = React.memo(
+  ({ bounds, theme }) => {
+    const cx = (bounds.minX + bounds.maxX) * 0.5;
+    const cz = (bounds.minZ + bounds.maxZ) * 0.5;
+    const lineColor = theme === 'night' ? '#94a3b8' : '#64748b';
+    return (
+      <group>
+        <mesh position={[cx, 0.03, bounds.minZ - 0.25]}>
+          <boxGeometry args={[bounds.width + 0.24, 0.012, 0.018]} />
+          <meshBasicMaterial color={lineColor} />
+        </mesh>
+        {[bounds.minX, bounds.maxX].map((x) => (
+          <mesh key={x} position={[x, 0.03, bounds.minZ - 0.25]}>
+            <boxGeometry args={[0.018, 0.012, 0.16]} />
+            <meshBasicMaterial color={lineColor} />
+          </mesh>
+        ))}
+        <mesh position={[bounds.maxX + 0.08, 0.03, cz]}>
+          <boxGeometry args={[0.018, 0.012, bounds.depth + 0.24]} />
+          <meshBasicMaterial color={lineColor} />
+        </mesh>
+        {[bounds.minZ, bounds.maxZ].map((z) => (
+          <mesh key={z} position={[bounds.maxX + 0.08, 0.03, z]}>
+            <boxGeometry args={[0.16, 0.012, 0.018]} />
+            <meshBasicMaterial color={lineColor} />
+          </mesh>
+        ))}
+        <Html position={[cx, 0.16, bounds.minZ - 0.38]} center zIndexRange={[12, 0]} style={{ pointerEvents: 'none' }}>
+          <div className="plan-dimension-label">总宽 {bounds.width.toFixed(2)} m</div>
+        </Html>
+        <Html position={[bounds.maxX - 0.32, 0.16, cz]} center zIndexRange={[12, 0]} style={{ pointerEvents: 'none' }}>
+          <div className="plan-dimension-label">总深 {bounds.depth.toFixed(2)} m</div>
+        </Html>
+      </group>
+    );
+  }
+);
+PlanDimensions.displayName = 'PlanDimensions';
+
+const RoomInfoLayer: React.FC<{
+  room: RoomDef;
+  projection: CameraProjectionMode;
+  onFocus: () => void;
+}> = React.memo(({ room, projection, onFocus }) => {
+  const environment = useHomeManagementStore((state) => state.environment);
+  const devicesById = useDeviceStore((state) => state.devicesById);
+  const summary = useMemo(() => summarizeRoomEnvironment(environment, room.id), [environment, room.id]);
+  const deviceSummary = useMemo(() => summarizeRoomDevices(devicesById, room.id), [devicesById, room.id]);
+  const roomWidth = room.bounds.maxX - room.bounds.minX;
+  const roomDepth = room.bounds.maxZ - room.bounds.minZ;
+  const cx = room.bounds.maxX - Math.min(0.78, roomWidth * 0.18);
+  const cz = room.bounds.minZ + Math.min(0.72, roomDepth * 0.2);
+  const y = projection === '2d' ? 0.52 : 2.05;
+  const hasClimate = summary?.temperature !== null && summary?.temperature !== undefined && summary.humidity !== null;
+  const sensorOffline = Boolean(summary && summary.onlineCount === 0);
+
+  return (
+    <Html position={[cx, y, cz]} center zIndexRange={[16, 0]} style={{ pointerEvents: 'auto' }}>
+      <div
+        className="room-info-layer"
+        onPointerDown={(event) => event.stopPropagation()}
+        onDoubleClick={(event) => event.stopPropagation()}
+      >
+        <button
+          type="button"
+          className="room-info-title"
+          onClick={(event) => {
+            event.stopPropagation();
+            onFocus();
+          }}
+          title="点击聚焦该房间"
+        >
+          <span>{room.name}</span>
+          <span className="room-info-focus">聚焦</span>
+        </button>
+        {(summary || deviceSummary.total > 0) && (
+          <div className="room-info-metrics">
+            {hasClimate && summary && (
+              <span>平均 {summary.temperature!.toFixed(1)}°C · {Math.round(summary.humidity!)}%</span>
+            )}
+            {sensorOffline && <span>传感器离线</span>}
+            {summary && summary.occupied !== null && (
+              <span className={summary.occupied ? 'room-occupied' : 'room-empty'}>
+                {summary.occupied ? '有人' : '无人'}
+              </span>
+            )}
+            {deviceSummary.total > 0 && (
+              <span>
+                {deviceSummary.online}/{deviceSummary.total} 在线
+                {deviceSummary.active > 0 ? ` · ${deviceSummary.active} 运行` : ''}
+              </span>
+            )}
+          </div>
+        )}
+      </div>
+    </Html>
+  );
+});
+RoomInfoLayer.displayName = 'RoomInfoLayer';
+
+const RoomPlanLabel: React.FC<{ room: RoomDef; onFocus: () => void }> = React.memo(({ room, onFocus }) => {
+  const cx = (room.bounds.minX + room.bounds.maxX) * 0.5;
+  const cz = (room.bounds.minZ + room.bounds.maxZ) * 0.5;
+  return (
+    <Html position={[cx, 0.2, cz]} center zIndexRange={[12, 0]} style={{ pointerEvents: 'auto' }}>
+      <button
+        type="button"
+        className="room-plan-label"
+        onPointerDown={(event) => event.stopPropagation()}
+        onClick={(event) => {
+          event.stopPropagation();
+          onFocus();
+        }}
+      >
+        {room.name}
+      </button>
+    </Html>
+  );
+});
+RoomPlanLabel.displayName = 'RoomPlanLabel';
 
 /**
  * Rubber-band live preview wall shown while drawing a new wall between `start` and cursor `end`.
@@ -252,6 +575,7 @@ export const Home3DViewport: React.FC = () => {
   const furniture = useFloorplanStore((s) => s.furniture);
   const selectedFurnitureId = useFloorplanStore((s) => s.selectedFurnitureId);
   const selectedWallId = useFloorplanStore((s) => s.selectedWallId);
+  const selectedRoomId = useFloorplanStore((s) => s.selectedRoomId);
   const editMode = useFloorplanStore((s) => s.editMode);
   const pendingWallStart = useFloorplanStore((s) => s.pendingWallStart);
   const canUndo = useFloorplanStore((s) => s.past.length > 0 && !s.stress50Active);
@@ -259,6 +583,7 @@ export const Home3DViewport: React.FC = () => {
 
   const selectFurniture = useFloorplanStore((s) => s.selectFurniture);
   const selectWall = useFloorplanStore((s) => s.selectWall);
+  const selectRoom = useFloorplanStore((s) => s.selectRoom);
   const clearSelection = useFloorplanStore((s) => s.clearSelection);
   const setEditMode = useFloorplanStore((s) => s.setEditMode);
   const setPendingWallStart = useFloorplanStore((s) => s.setPendingWallStart);
@@ -276,15 +601,24 @@ export const Home3DViewport: React.FC = () => {
   const redo = useFloorplanStore((s) => s.redo);
   const beginDragTransaction = useFloorplanStore((s) => s.beginDragTransaction);
   const commitDragTransaction = useFloorplanStore((s) => s.commitDragTransaction);
+  const loadEnvironment = useHomeManagementStore((s) => s.loadEnvironment);
 
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
+  const focusActiveRef = useRef(false);
   const [draggingId, setDraggingId] = useState<string | null>(null);
   const [dragPlaneY, setDragPlaneY] = useState<number>(0);
   const [hoverWallEnd, setHoverWallEnd] = useState<[number, number] | null>(null);
   const [wallSnapKind, setWallSnapKind] = useState<WallSnapKind | null>(null);
   const [stressFps, setStressFps] = useState<number | null>(null);
+  const [focusRequest, setFocusRequest] = useState<FocusRequest | null>(null);
+  const [spatialAuditOpen, setSpatialAuditOpen] = useState(true);
   const dragOffsetRef = useRef<[number, number]>([0, 0]);
   const floorDownScreenRef = useRef<[number, number] | null>(null);
+  const previousProjectionRef = useRef<CameraProjectionMode>(cameraProjection);
+
+  useEffect(() => {
+    void loadEnvironment();
+  }, [loadEnvironment]);
 
   useEffect(() => {
     if (!stress50Active) setStressFps(null);
@@ -302,6 +636,37 @@ export const Home3DViewport: React.FC = () => {
     () => walls.find((w) => w.id === selectedWallId) ?? null,
     [walls, selectedWallId]
   );
+
+  const selectedRoom = useMemo(
+    () => rooms.find((room) => room.id === selectedRoomId) ?? null,
+    [rooms, selectedRoomId]
+  );
+
+  const floorplanBounds = useMemo(() => getFloorplanBounds(rooms, walls), [rooms, walls]);
+  const spatialIssues = useMemo(
+    () => auditFloorplanSpatial(rooms, walls, furniture),
+    [rooms, walls, furniture]
+  );
+
+  const requestFocusPose = useCallback((pose: CameraFocusPose) => {
+    setFocusRequest((previous) => ({ tick: (previous?.tick ?? 0) + 1, pose }));
+  }, []);
+
+  const focusRoom = useCallback(
+    (room: RoomDef, select = true) => {
+      if (select) selectRoom(room.id);
+      requestFocusPose(computeRoomFocusPose(room.bounds, cameraProjection));
+    },
+    [cameraProjection, requestFocusPose, selectRoom]
+  );
+
+  // Keep an already-selected room framed when switching between 2D and 3D.
+  useEffect(() => {
+    if (previousProjectionRef.current === cameraProjection) return;
+    previousProjectionRef.current = cameraProjection;
+    if (!selectedRoom) return;
+    requestFocusPose(computeRoomFocusPose(selectedRoom.bounds, cameraProjection));
+  }, [cameraProjection, requestFocusPose, selectedRoom]);
 
   // Clear hover preview when leaving draw_wall mode
   useEffect(() => {
@@ -478,8 +843,13 @@ export const Home3DViewport: React.FC = () => {
         return;
       }
 
-      // Clicking blank floor cleanly deselects current item/wall
-      clearSelection();
+      const room = findRoomAtPoint(rooms, e.point.x, e.point.z);
+      if (room) {
+        selectRoom(room.id);
+      } else {
+        selectRoom(null);
+        clearSelection();
+      }
     },
     [
       isEditFloorplan,
@@ -488,8 +858,40 @@ export const Home3DViewport: React.FC = () => {
       computeSnappedWallPoint,
       setPendingWallStart,
       addWall,
+      rooms,
+      selectRoom,
       clearSelection,
     ]
+  );
+
+  const handleResetView = useCallback(() => {
+    selectRoom(null);
+    clearSelection();
+    triggerCameraReset();
+  }, [clearSelection, selectRoom, triggerCameraReset]);
+
+  const handleRotateFurniture = useCallback(
+    (id: string) => rotateFurniture(id, Math.PI / 6),
+    [rotateFurniture]
+  );
+
+  const handleIssueClick = useCallback(
+    (issue: SpatialIssue) => {
+      if (issue.entityType === 'furniture') {
+        const targetId = issue.entityIds[0];
+        if (targetId) selectFurniture(targetId);
+      } else {
+        const wallId = issue.entityIds[0];
+        if (wallId) selectWall(wallId);
+      }
+      requestFocusPose(computeRoomFocusPose({
+        minX: issue.position[0] - 1.15,
+        maxX: issue.position[0] + 1.15,
+        minZ: issue.position[2] - 1.15,
+        maxZ: issue.position[2] + 1.15,
+      }, cameraProjection));
+    },
+    [cameraProjection, requestFocusPose, selectFurniture, selectWall]
   );
 
   const canvasBg = isNight ? '#12161d' : '#f5f5f2';
@@ -623,6 +1025,56 @@ export const Home3DViewport: React.FC = () => {
               )}
             </div>
           )}
+
+          <div className={`spatial-audit-panel ${spatialAuditOpen ? 'open' : 'collapsed'}`}>
+            <button
+              type="button"
+              className="spatial-audit-head"
+              onClick={() => setSpatialAuditOpen((open) => !open)}
+              aria-expanded={spatialAuditOpen}
+              title="空间检查只提示问题，不阻止撤销"
+            >
+              <span className="spatial-audit-title">
+                <AlertTriangle size={13} />
+                空间检查
+              </span>
+              <span className={`spatial-audit-count ${spatialIssues.length > 0 ? 'warn' : 'ok'}`}>
+                {spatialIssues.length > 0 ? spatialIssues.length : '通过'}
+              </span>
+              {spatialAuditOpen ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+
+            {spatialAuditOpen && (
+              <div className="spatial-audit-body">
+                {spatialIssues.length === 0 ? (
+                  <div className="spatial-audit-clear">
+                    <CheckCircle2 size={13} />
+                    未发现越界、重叠或过短墙体
+                  </div>
+                ) : (
+                  <>
+                    <div className="spatial-audit-summary">发现 {spatialIssues.length} 项，点击可定位（可继续撤销）</div>
+                    <div className="spatial-audit-list">
+                      {spatialIssues.slice(0, 6).map((issue) => (
+                        <button
+                          key={issue.id}
+                          type="button"
+                          className="spatial-audit-item"
+                          onClick={() => handleIssueClick(issue)}
+                        >
+                          <span className={`spatial-audit-dot ${issue.kind}`} />
+                          <span>{issue.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    {spatialIssues.length > 6 && (
+                      <div className="spatial-audit-more">另有 {spatialIssues.length - 6} 项，可先修复当前列表</div>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </>
       )}
 
@@ -643,7 +1095,7 @@ export const Home3DViewport: React.FC = () => {
           2D 平面
         </button>
         <div className="stage-divider" />
-        <button type="button" className="stage-pill-btn" onClick={triggerCameraReset}>
+        <button type="button" className="stage-pill-btn" onClick={handleResetView}>
           重置视角
         </button>
         <div className="stage-divider" />
@@ -680,6 +1132,8 @@ export const Home3DViewport: React.FC = () => {
           projection={cameraProjection}
           resetTick={cameraResetTick}
           zoomImpulse={zoomImpulse}
+          focusRequest={focusRequest}
+          focusActiveRef={focusActiveRef}
         />
 
         {/* Soft Natural Architectural Daylight vs Serene Evening Illumination */}
@@ -700,6 +1154,11 @@ export const Home3DViewport: React.FC = () => {
           shadow-mapSize-height={1024}
           shadow-bias={-0.0004}
         />
+        <directionalLight
+          position={[-7, 8, -5]}
+          intensity={isNight ? 0.16 : 0.28}
+          color={isNight ? '#64748b' : '#eef3ff'}
+        />
 
         <OrbitControls
           ref={controlsRef}
@@ -710,6 +1169,9 @@ export const Home3DViewport: React.FC = () => {
           minDistance={4.5}
           maxDistance={25}
           target={[0, 0.3, 0]}
+          onStart={() => {
+            focusActiveRef.current = false;
+          }}
         />
 
         {/* Architectural Maquette Plinth Base */}
@@ -718,16 +1180,16 @@ export const Home3DViewport: React.FC = () => {
           <meshStandardMaterial color={plinthColor} roughness={0.92} metalness={0.01} />
         </mesh>
 
-        {/* Alignment Grid ONLY appears when editing floorplan */}
-        {isEditFloorplan && (
+        {/* Drafting grid stays subtle in 2D and becomes clearer while editing. */}
+        {(isEditFloorplan || cameraProjection === '2d') && (
           <Grid
             args={[11, 8]}
-            cellSize={0.5}
-            cellThickness={0.5}
-            cellColor={isNight ? '#2d3646' : '#dcd9d0'}
+            cellSize={cameraProjection === '2d' ? 0.25 : 0.5}
+            cellThickness={cameraProjection === '2d' ? 0.62 : 0.5}
+            cellColor={isNight ? '#2d3646' : cameraProjection === '2d' ? '#d8d4c9' : '#dcd9d0'}
             sectionSize={1}
-            sectionThickness={0.9}
-            sectionColor={isNight ? '#3e4a5e' : '#c6c2b8'}
+            sectionThickness={cameraProjection === '2d' ? 1.05 : 0.9}
+            sectionColor={isNight ? '#46536a' : cameraProjection === '2d' ? '#b7b1a3' : '#c6c2b8'}
             position={[0, 0.012, 0]}
             fadeDistance={20}
           />
@@ -770,10 +1232,36 @@ export const Home3DViewport: React.FC = () => {
           </>
         )}
 
-        {/* Rooms (Warm Oak Floors) */}
-        {rooms.map((room) => (
-          <RoomOakFloor key={room.id} room={room} theme={theme} />
+        {/* Rooms: distinct warm floor tones, selection outline, and double-click focus. */}
+        {rooms.map((room, index) => (
+          <RoomOakFloor
+            key={room.id}
+            room={room}
+            index={index}
+            theme={theme}
+            isPlan={cameraProjection === '2d'}
+            isSelected={room.id === selectedRoomId}
+            onDoubleClick={(targetRoom) => focusRoom(targetRoom, true)}
+          />
         ))}
+
+        {cameraProjection === '2d' && rooms
+          .filter((room) => room.id !== selectedRoomId)
+          .map((room) => (
+            <RoomPlanLabel key={`plan-label-${room.id}`} room={room} onFocus={() => focusRoom(room, true)} />
+          ))}
+
+        {cameraProjection === '2d' && (
+          <PlanDimensions bounds={floorplanBounds} theme={theme} />
+        )}
+
+        {selectedRoom && (
+          <RoomInfoLayer
+            room={selectedRoom}
+            projection={cameraProjection}
+            onFocus={() => focusRoom(selectedRoom, false)}
+          />
+        )}
 
         {/* Architectural Cutaway Walls (Clickable & Deletable in `编辑平面图` mode) */}
         {walls.map((wall) => (
@@ -781,6 +1269,8 @@ export const Home3DViewport: React.FC = () => {
             key={wall.id}
             wall={wall}
             theme={theme}
+            isPlan={cameraProjection === '2d'}
+            floorplanBounds={floorplanBounds}
             isSelected={isEditFloorplan && wall.id === selectedWallId}
             canSelect={isEditFloorplan && editMode === 'select' && !draggingId}
             onSelect={selectWall}
@@ -796,8 +1286,10 @@ export const Home3DViewport: React.FC = () => {
             isSelected={item.id === selectedFurnitureId}
             canDrag={isEditFloorplan && editMode === 'select'}
             ignorePointer={isEditFloorplan && editMode === 'draw_wall'}
+            showPlanHandles={cameraProjection === '2d' && isEditFloorplan && editMode === 'select'}
             onSelect={selectFurniture}
             onStartDrag={handleStartDrag}
+            onRotate={handleRotateFurniture}
           />
         ))}
       </Canvas>

@@ -142,7 +142,7 @@ func (s *Service) ActivateScene(ctx context.Context, sceneID string, env *SceneE
 		if err != nil {
 			return nil, err
 		}
-		if actor.ID != 0 && !auth.CanControlDevice(actor, device.RoomID, deviceKind(device)) {
+		if actor.ID != 0 && !auth.CanControlDevice(actor, device.RoomID, s.deviceKind(ctx, device)) {
 			return nil, fmt.Errorf("%w: 游客只能控制客厅灯与窗帘", ErrForbidden)
 		}
 		_, hasTargetInPatch := actions[i].Patch["targetTemp"]

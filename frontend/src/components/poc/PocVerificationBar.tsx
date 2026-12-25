@@ -6,9 +6,11 @@ import {
   LogOut,
   Moon,
   Settings,
+  Sparkles,
   Sun,
   UserRound,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import {
   mockBackendTransport,
   setMockForceTimeout504,
@@ -28,15 +30,22 @@ import {
   useHomeManagementStore,
 } from '../../stores/useHomeManagementStore';
 import { useFloorplanStore } from '../../stores/useFloorplanStore';
+import { useNavigationStore } from '../../stores/useNavigationStore';
 import { useThemeStore } from '../../stores/useThemeStore';
 import { toChineseErrorMessage } from '../../utils/error';
 import { LoginForm } from '../auth/LoginForm';
+import { orderedScenes } from '../workspace/sceneUtils';
 
-const QUICK_SCENES = [
-  { id: 'home', label: '回家', Icon: Sun },
-  { id: 'away', label: '离家', Icon: Footprints },
-  { id: 'sleep', label: '睡眠', Icon: Moon },
-] as const;
+const SCENE_ICONS: Record<string, LucideIcon> = {
+  home: Sun,
+  away: Footprints,
+  sleep: Moon,
+};
+
+function debugQueryEnabled(): boolean {
+  if (typeof window === 'undefined') return false;
+  return new URLSearchParams(window.location.search).get('debug') === '1';
+}
 
 export const PocVerificationBar: React.FC = () => {
   const user = useAuthStore((state) => state.user);
@@ -50,6 +59,8 @@ export const PocVerificationBar: React.FC = () => {
   const devDrawerOpen = useThemeStore((s) => s.devDrawerOpen);
   const setDevDrawerOpen = useThemeStore((s) => s.setDevDrawerOpen);
   const setManagementCenterOpen = useThemeStore((s) => s.setManagementCenterOpen);
+  const activeMode = useNavigationStore((s) => s.activeMode);
+  const setActiveMode = useNavigationStore((s) => s.setActiveMode);
 
   const syncStatus = useFloorplanStore((s) => s.syncStatus);
   const syncError = useFloorplanStore((s) => s.syncError);
@@ -63,6 +74,7 @@ export const PocVerificationBar: React.FC = () => {
   const droppedStaleCount = useDeviceStore((s) => s.droppedStaleCount);
   const replayedDeltaCount = useDeviceStore((s) => s.replayedDeltaCount);
 
+  const scenes = useHomeManagementStore((s) => s.scenes);
   const triggerScene = useHomeManagementStore((s) => s.triggerScene);
   const sceneNotice = useHomeManagementStore((s) => s.sceneNotice);
   const activeExecutionId = useHomeManagementStore((s) => s.activeExecutionId);
@@ -73,6 +85,9 @@ export const PocVerificationBar: React.FC = () => {
   const canEdit = canEditFloorplan(user);
   const canTrigger = canTriggerScene(user);
   const canManage = canManageSystem(user);
+  const controlsFrozen = workspaceMode === 'edit_floorplan';
+  const debugEnabled = canManage && debugQueryEnabled();
+  const quickScenes = React.useMemo(() => orderedScenes(scenes), [scenes]);
 
   const [season, setSeason] = useState('summer');
   const [indoorTemp, setIndoor] = useState<number | null>(null);
@@ -117,6 +132,7 @@ export const PocVerificationBar: React.FC = () => {
       flash('当前账号无户型编辑权限');
       return;
     }
+    if (mode === 'edit_floorplan') setActiveMode('spatial');
     setWorkspaceMode(mode);
     if (mode === 'control') {
       setEditMode('select');
@@ -125,6 +141,14 @@ export const PocVerificationBar: React.FC = () => {
   };
 
   const handleActivateScene = async (sceneId: string, label: string) => {
+    if (controlsFrozen) {
+      flash('编辑模式中，退出后控制');
+      return;
+    }
+    if (!canTrigger) {
+      flash('当前账号无场景触发权限');
+      return;
+    }
     setPendingScene(sceneId);
     try {
       const result = await triggerScene(
@@ -162,9 +186,10 @@ export const PocVerificationBar: React.FC = () => {
   };
 
   const isSynced = wsStatus === 'connected' && syncStatus !== 'error';
+  const syncReloaded = syncError?.includes('已载入最新版本') ?? false;
   const progressVisible = activeProgress && dismissedExecutionId !== activeProgress.executionId;
   const userInitial = (user?.displayName ?? user?.username ?? '?').slice(0, 1).toUpperCase();
-  const activeSceneLabel = QUICK_SCENES.find((scene) => scene.id === activeProgress?.sceneId)?.label ?? activeProgress?.sceneId;
+  const activeSceneLabel = quickScenes.find((scene) => scene.sceneId === activeProgress?.sceneId)?.name ?? activeProgress?.sceneId;
 
   return (
     <header className="topbar">
@@ -174,41 +199,50 @@ export const PocVerificationBar: React.FC = () => {
           <span className="brand-title">LuminaHome 灵境智居</span>
         </div>
 
-        <div className="segmented-capsule" role="tablist" aria-label="工作模式切换">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={workspaceMode === 'control'}
-            className={`seg-pill-btn ${workspaceMode === 'control' ? 'active' : ''}`}
-            onClick={() => handleSwitchMode('control')}
-          >
-            查看与控制
-          </button>
-          {canEdit && (
+        {activeMode === 'spatial' && (
+          <div className="segmented-capsule" role="tablist" aria-label="工作模式切换">
             <button
               type="button"
               role="tab"
-              aria-selected={workspaceMode === 'edit_floorplan'}
-              className={`seg-pill-btn ${workspaceMode === 'edit_floorplan' ? 'active' : ''}`}
-              onClick={() => handleSwitchMode('edit_floorplan')}
+              aria-selected={workspaceMode === 'control'}
+              className={`seg-pill-btn ${workspaceMode === 'control' ? 'active' : ''}`}
+              onClick={() => handleSwitchMode('control')}
             >
-              编辑平面图
+              查看与控制
             </button>
-          )}
-        </div>
+            {canEdit && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={workspaceMode === 'edit_floorplan'}
+                className={`seg-pill-btn ${workspaceMode === 'edit_floorplan' ? 'active' : ''}`}
+                onClick={() => handleSwitchMode('edit_floorplan')}
+              >
+                编辑平面图
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
-      {canTrigger && (
-        <nav className="segmented-capsule" aria-label="快捷场景切换">
-          {QUICK_SCENES.map(({ id, label, Icon }) => {
+      {canTrigger && quickScenes.length > 0 && (
+        <nav className="segmented-capsule topbar-scenes" aria-label="快捷场景切换">
+          {controlsFrozen && (
+            <span className="topbar-freeze-hint" role="status">编辑模式中，退出后控制</span>
+          )}
+          {quickScenes.map((scene) => {
+            const id = scene.sceneId;
+            const label = scene.name || scene.sceneId;
+            const Icon = SCENE_ICONS[id] ?? Sparkles;
             const isActive = activeSceneId === id;
             const isRunning = pendingScene === id || (activeProgress?.sceneId === id && !sceneProgressTerminal(activeProgress.status));
             return (
               <button
                 key={id}
-                disabled={pendingScene !== null}
+                disabled={controlsFrozen || pendingScene !== null}
                 type="button"
                 className={`seg-pill-btn ${isActive ? 'scene-active' : ''}`}
+                title={controlsFrozen ? '编辑模式中，退出后控制' : scene.description}
                 onClick={() => void handleActivateScene(id, label)}
               >
                 <Icon size={14} />
@@ -259,7 +293,7 @@ export const PocVerificationBar: React.FC = () => {
 
         <div className="sync-indicator" title={syncError ?? '空间与设备状态同步指示'}>
           <span className={`sync-dot ${isSynced ? '' : 'warn'}`} />
-          <span>{syncStatus === 'error' ? '保存失败' : syncStatus === 'saving' ? '保存中' : isSynced ? '已同步' : '重连中'}</span>
+          <span>{syncStatus === 'error' ? (syncReloaded ? '已重载' : '保存失败') : syncStatus === 'saving' ? '保存中' : isSynced ? '已同步' : '重连中'}</span>
         </div>
 
         <button
@@ -283,7 +317,11 @@ export const PocVerificationBar: React.FC = () => {
         </button>
 
         {devDrawerOpen && (
-          <div className="dev-popover account-popover" role="dialog" aria-label="账号与联调工具">
+          <div
+            className="dev-popover account-popover"
+            role="dialog"
+            aria-label={debugEnabled ? '账号与联调工具' : '账号'}
+          >
             <div className="account-popover-head">
               <div className="account-avatar"><UserRound size={16} /></div>
               <div>
@@ -316,7 +354,7 @@ export const PocVerificationBar: React.FC = () => {
               </button>
             </div>
 
-            {canEdit && (
+            {debugEnabled && (
               <>
                 <div className="dev-popover-title">
                   <span>联调与验收工具</span>

@@ -2,6 +2,7 @@ import { Alert, Button, Form, Input, Typography } from 'antd';
 import React, { useEffect } from 'react';
 import { LogIn, ShieldCheck } from 'lucide-react';
 import { useAuthStore } from '../../stores/useAuthStore';
+import { shouldShowDemoAccounts } from './demoMode';
 
 const DEMO_ACCOUNTS = [
   { label: '管理员', username: 'admin', password: 'admin123', hint: '户型、类型与策略配置' },
@@ -22,6 +23,7 @@ export const LoginForm: React.FC<LoginFormProps> = ({ compact = false, onSuccess
   const sessionNotice = useAuthStore((state) => state.sessionNotice);
   const clearError = useAuthStore((state) => state.clearError);
   const [form] = Form.useForm<{ username: string; password: string }>();
+  const showDemoAccounts = typeof window !== 'undefined' && shouldShowDemoAccounts(window.location.search);
 
   useEffect(() => () => clearError(), [clearError]);
 
@@ -54,7 +56,6 @@ export const LoginForm: React.FC<LoginFormProps> = ({ compact = false, onSuccess
         form={form}
         layout="vertical"
         requiredMark={false}
-        initialValues={{ username: 'admin', password: 'admin123' }}
         onFinish={(values) => void handleFinish(values)}
         onValuesChange={() => {
           if (error) clearError();
@@ -85,21 +86,23 @@ export const LoginForm: React.FC<LoginFormProps> = ({ compact = false, onSuccess
         </div>
       </Form>
 
-      <div className="demo-account-list" aria-label="演示账号提示">
-        <div className="demo-account-title">演示账号（点击填充）</div>
-        {DEMO_ACCOUNTS.map((account) => (
-          <button
-            key={account.username}
-            type="button"
-            className="demo-account-row"
-            onClick={() => fillAccount(account.username, account.password)}
-          >
-            <span className="demo-account-role">{account.label}</span>
-            <code>{account.username} / {account.password}</code>
-            <span className="demo-account-hint">{account.hint}</span>
-          </button>
-        ))}
-      </div>
+      {showDemoAccounts && (
+        <div className="demo-account-list" aria-label="演示账号提示">
+          <div className="demo-account-title">演示账号（点击填充）</div>
+          {DEMO_ACCOUNTS.map((account) => (
+            <button
+              key={account.username}
+              type="button"
+              className="demo-account-row"
+              onClick={() => fillAccount(account.username, account.password)}
+            >
+              <span className="demo-account-role">{account.label}</span>
+              <code>{account.username} / {account.password}</code>
+              <span className="demo-account-hint">{account.hint}</span>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 };

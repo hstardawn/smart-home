@@ -33,6 +33,7 @@ let guestToken = null;
 let guestUser = null;
 let initialSnapshot = null;
 let initialFloorplan = null;
+let simulationBaseline = null;
 let requestSequence = 0;
 let completedSteps = 0;
 
@@ -500,22 +501,25 @@ function csvCellForHeader(column, item) {
   }
 }
 
-function makeFurnitureBatch(prefix, roomId) {
+function makeFurnitureBatch(prefix, roomId, compact = false) {
   return Array.from({ length: 20 }, (_, index) => {
     const number = String(index + 1).padStart(2, '0');
+    const position = compact
+      ? [Number((0.85 + (index % 2) * 0.45).toFixed(2)), 0, Number((0.1 + Math.floor(index / 2) * 0.32).toFixed(2))]
+      : [
+          Number((-3.8 + (index % 10) * 0.42).toFixed(2)),
+          0,
+          Number((-2.6 + Math.floor(index / 10) * 0.55).toFixed(2)),
+        ];
     return {
       id: `${prefix}-${SUFFIX}-${number}`,
       name: `E2E-${prefix}-${number}-${SUFFIX}`,
       category: 'table',
       roomId,
       deviceId: null,
-      position: [
-        Number((-3.8 + (index % 10) * 0.42).toFixed(2)),
-        0,
-        Number((-2.6 + Math.floor(index / 10) * 0.55).toFixed(2)),
-      ],
+      position,
       rotationY: 0,
-      dimensions: [0.3, 0.2, 0.3],
+      dimensions: compact ? [0.2, 0.2, 0.2] : [0.3, 0.2, 0.3],
       notes: `e2e ${prefix}`,
     };
   });
@@ -774,6 +778,20 @@ async function safeCleanup() {
         console.warn(`清理警告：删除临时规则 ${ruleId} 失败：${error.message}`);
       }
     }
+
+    if (simulationBaseline) {
+      try {
+        await request('PUT', '/api/env/simulation', {
+          token: adminToken,
+          body: {
+            enabled: Boolean(simulationBaseline.enabled),
+            intervalSeconds: Number(simulationBaseline.intervalSeconds) || 15,
+          },
+        });
+      } catch (error) {
+        console.warn(`清理警告：恢复环境模拟设置失败：${error.message}`);
+      }
+    }
   }
 }
 
@@ -793,6 +811,15 @@ async function main() {
   const admin = await login('admin');
   adminToken = admin.token;
   adminUser = admin.user;
+  const initialSimulation = await request('GET', '/api/env/simulation', { token: adminToken });
+  if (initialSimulation.ok && isObject(initialSimulation.json)) {
+    simulationBaseline = deepClone(initialSimulation.json);
+    const stopped = await request('PUT', '/api/env/simulation', {
+      token: adminToken,
+      body: { enabled: false, intervalSeconds: Number(simulationBaseline.intervalSeconds) || 15 },
+    });
+    checkOk(stopped, '端到端测试前暂停自主环境模拟失败');
+  }
   const me = await request('GET', '/api/auth/me', { token: adminToken });
   checkOk(me, 'GET /api/auth/me 失败');
   const meUser = extractObject(me.json, ['user', 'data', 'result']);
@@ -1141,7 +1168,7 @@ async function main() {
     category: dynamicTypeCode,
     roomId: livingRoomId,
     deviceId: humidifierDeviceId,
-    position: [-0.8, 0, 1.1],
+    position: [-0.8, 0, -0.8],
     rotationY: 0,
     dimensions: [0.36, 0.42, 0.36],
   };
@@ -1203,7 +1230,10 @@ async function main() {
 
   logStep('20 条 JSON 与 20 条 CSV 家具导入导出');
   const jsonBatch = makeFurnitureBatch('json', livingRoomId);
-  const csvBatch = makeFurnitureBatch('csv', livingRoomId);
+  const bedroomRoomId = rooms.some((room) => String(pick(room, ['id']) || '') === 'room-bedroom')
+    ? 'room-bedroom'
+    : livingRoomId;
+  const csvBatch = makeFurnitureBatch('csv', bedroomRoomId, bedroomRoomId === 'room-bedroom');
   for (const item of [...jsonBatch, ...csvBatch]) ownedFurnitureIds.add(item.id);
 
   let jsonImported = await request('POST', '/api/furniture/import?format=json', { token: adminToken, body: jsonBatch });
@@ -1609,6 +1639,101 @@ async function main() {
   check(String(pick(updatedRule, ['name']) || '') === updatedRulePayload.name, '自动化规则名称未热更新', updatedRule);
   check(pick(updatedRule, ['enabled']) === true, '自动化规则 enabled 未热更新为 true', updatedRule);
   ok('自动化规则已创建、读取、热更新，临时规则已纳入清理');
+
+  logStep('产品聚合、访客隐私与并发保护');
+  const adminSummary = await request('GET', '/api/dashboard/summary', { token: adminToken });
+  checkOk(adminSummary, 'GET /api/dashboard/summary 失败');
+  const adminSummaryBody = extractObject(adminSummary.json, ['data', 'result']);
+  check(isObject(adminSummaryBody) && Array.isArray(adminSummaryBody.rooms) && adminSummaryBody.rooms.length >= 3, '管理员总览应包含房间聚合', adminSummary.json);
+  const adminActivity = await request('GET', '/api/activity?limit=20', { token: adminToken });
+  checkOk(adminActivity, 'GET /api/activity 失败');
+  const activityList = extractArray(adminActivity.json, ['activities', 'items', 'events', 'timeline', 'logs', 'data']);
+  check(Array.isArray(activityList) && activityList.length > 0, '最近活动应包含真实操作记录', adminActivity.json);
+  check(!/http_(?:get|post|put|patch|delete)/i.test(adminActivity.text), '活动时间线不应泄露原始 http_* 动作名', adminActivity.text);
+
+  const guestVisiblePlan = await getFloorplan(guestToken);
+  const guestRooms = Array.isArray(guestVisiblePlan.rooms) ? guestVisiblePlan.rooms : [];
+  const guestFurniture = Array.isArray(guestVisiblePlan.furniture) ? guestVisiblePlan.furniture : [];
+  check(guestRooms.length === 1 && String(pick(guestRooms[0], ['id']) || '') === livingRoomId, '访客户型应仅保留客厅', guestVisiblePlan.rooms);
+  check(guestFurniture.every((item) => String(pick(item, ['roomId']) || '') === livingRoomId), '访客户型家具不应泄露其他房间', guestFurniture);
+
+  const guestSummary = await request('GET', '/api/dashboard/summary', { token: guestToken });
+  checkOk(guestSummary, '访客总览失败');
+  check(!/主卧|书房|room-bedroom|room-study/.test(guestSummary.text), '访客总览不应泄露其他房间', guestSummary.text);
+
+  const nonLivingId = deviceIdOf(nonLivingLight);
+  check(Boolean(nonLivingId), '缺少用于访客隐私测试的非客厅灯具');
+  const guestHistory = await request('GET', `/api/devices/${encodeURIComponent(nonLivingId)}/history?range=24h`, { token: guestToken });
+  checkStatus(guestHistory, 403, '访客读取非客厅设备历史应返回 403');
+  const guestStateLogs = await request('GET', `/api/devices/${encodeURIComponent(nonLivingId)}/state-logs`, { token: guestToken });
+  checkStatus(guestStateLogs, 403, '访客读取非客厅设备状态日志应返回 403');
+  const guestScenes = await request('GET', '/api/scenes', { token: guestToken });
+  checkStatus(guestScenes, 403, '访客读取场景列表应返回 403');
+
+  const currentPlan = await getFloorplan(adminToken);
+  const originalVersion = num(pick(currentPlan, ['floorplanVersion', 'floorplan_version'])) ?? 0;
+  const stalePlan = deepClone(currentPlan);
+  stalePlan.floorplanVersion = originalVersion + 1;
+  const staleSave = await request('PUT', '/api/floorplan', { token: adminToken, body: stalePlan });
+  checkStatus(staleSave, 409, '携带过期 floorplanVersion 的保存应返回 409');
+  const planAfterConflict = await getFloorplan(adminToken);
+  check(num(pick(planAfterConflict, ['floorplanVersion', 'floorplan_version'])) === originalVersion, '冲突保存不应改写户型版本');
+  ok('总览/活动可用，访客隐私裁剪与乐观锁 409 均生效');
+
+  logStep('环境自主模拟开关、周期漂移与策略联动');
+  const simRead = await request('GET', '/api/env/simulation', { token: adminToken });
+  checkOk(simRead, 'GET /api/env/simulation 失败');
+  const simBefore = extractObject(simRead.json, ['data', 'result']);
+  check(pick(simBefore, ['enabled']) === false, '端到端测试前应已暂停自主环境模拟', simBefore);
+  const guestSimRead = await request('GET', '/api/env/simulation', { token: guestToken });
+  checkOk(guestSimRead, '访客读取模拟状态失败');
+  const guestSimWrite = await request('PUT', '/api/env/simulation', { token: guestToken, body: { enabled: true, intervalSeconds: 5 } });
+  checkStatus(guestSimWrite, 403, '访客修改环境模拟设置应返回 403');
+  const invalidSimInterval = await request('PUT', '/api/env/simulation', { token: adminToken, body: { enabled: true, intervalSeconds: 4 } });
+  checkStatus(invalidSimInterval, 400, '环境模拟间隔小于 5 秒应返回 400');
+
+  touchedEnvRooms.add(livingRoomId);
+  const simulationSeedReading = {
+    temperature: 40, humidity: 20, illuminance: 0,
+    occupancy: true, presence: true, sensorOnline: true, sensorStatus: 'online',
+  };
+  const seedSimEnv = await request('PUT', `/api/env/${encodeURIComponent(livingRoomId)}`, { token: adminToken, body: simulationSeedReading });
+  checkOk(seedSimEnv, '写入环境模拟起始读数失败');
+  const enabledSimulation = await request('PUT', '/api/env/simulation', {
+    token: adminToken,
+    body: { enabled: true, intervalSeconds: 5 },
+  });
+  checkOk(enabledSimulation, '开启自主环境模拟失败');
+  const enabledSimBody = extractObject(enabledSimulation.json, ['data', 'result']);
+  check(pick(enabledSimBody, ['enabled']) === true && num(pick(enabledSimBody, ['intervalSeconds'])) === 5, '开启模拟后状态应为 enabled=true/5s', enabledSimBody);
+
+  const previousSimUpdatedAt = String(pick(simBefore, ['lastUpdatedAt', 'last_updated_at']) || '');
+  let simUpdated = false;
+  let simAfter = null;
+  for (let attempt = 0; attempt < 24; attempt += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    const stateResponse = await request('GET', '/api/env/simulation', { token: adminToken });
+    if (stateResponse.ok && isObject(stateResponse.json)) {
+      simAfter = stateResponse.json;
+      const updatedAt = String(pick(simAfter, ['lastUpdatedAt', 'last_updated_at']) || '');
+      if (updatedAt && updatedAt !== previousSimUpdatedAt) {
+        simUpdated = true;
+        break;
+      }
+    }
+  }
+  check(simUpdated, '5 秒周期内环境模拟应产生 lastUpdatedAt 更新', simAfter);
+
+  const envAfter = await request('GET', '/api/env/latest', { token: adminToken });
+  checkOk(envAfter, '模拟后读取环境读数失败');
+  const livingAfter = unwrapEnvReading(envAfter.json, livingRoomId);
+  check(isObject(livingAfter), '模拟后未找到客厅读数', envAfter.json);
+  check((num(pick(livingAfter, ['temperature'])) ?? 40) < 40, '环境模拟应平滑降低过高的温度', livingAfter);
+  check((num(pick(livingAfter, ['humidity'])) ?? 20) > 20, '环境模拟应平滑提高过低的湿度', livingAfter);
+  check((num(pick(livingAfter, ['illuminance', 'light', 'lux'])) ?? 0) > 0, '环境模拟应平滑提高光照', livingAfter);
+  const stopSimulation = await request('PUT', '/api/env/simulation', { token: adminToken, body: { enabled: false, intervalSeconds: 5 } });
+  checkOk(stopSimulation, '暂停环境模拟失败');
+  ok('模拟器可开关、周期漂移温湿度/光照，策略与权限边界正确');
 
   console.log(`\n全部 ${completedSteps} 组端到端验收通过。`);
 }

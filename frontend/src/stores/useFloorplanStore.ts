@@ -5,7 +5,7 @@ import {
   toCanonicalFloorplanPayload,
 } from '../adapters/home3dAdapter';
 import { INITIAL_MOCK_FLOORPLAN } from '../mocks/mockBackendTransport';
-import { apiClient } from '../services/apiClient';
+import { ApiError, apiClient } from '../services/apiClient';
 import { toChineseErrorMessage } from '../utils/error';
 import { findFurnitureCollision } from '../utils/spatial';
 import {
@@ -42,6 +42,7 @@ interface FloorplanState {
   // Transient UI state (NEVER persisted to PUT /api/floorplan)
   selectedFurnitureId: string | null;
   selectedWallId: string | null;
+  selectedRoomId: string | null;
   editMode: FloorplanEditMode;
   pendingWallStart: [number, number] | null;
   showAllLabels: boolean;
@@ -57,6 +58,7 @@ interface FloorplanState {
   resetToDefaultFloorplan: () => void;
   selectFurniture: (id: string | null) => void;
   selectWall: (wallId: string | null) => void;
+  selectRoom: (roomId: string | null) => void;
   clearSelection: () => void;
   setEditMode: (mode: FloorplanEditMode) => void;
   setPendingWallStart: (pt: [number, number] | null) => void;
@@ -175,6 +177,7 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
 
     selectedFurnitureId: null,
     selectedWallId: null,
+    selectedRoomId: null,
     editMode: 'select',
     pendingWallStart: null,
     showAllLabels: false,
@@ -202,6 +205,10 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
           future: [],
           stress50Active: false,
           selectedWallId: null,
+          selectedRoomId:
+            s.selectedRoomId && validated.rooms.some((room) => room.id === s.selectedRoomId)
+              ? s.selectedRoomId
+              : null,
           selectedFurnitureId:
             s.selectedFurnitureId && validated.furniture.some((f) => f.id === s.selectedFurnitureId)
               ? s.selectedFurnitureId
@@ -234,6 +241,7 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
         future: [],
         selectedFurnitureId: null,
         selectedWallId: null,
+        selectedRoomId: null,
         stress50Active: false,
         floorplanVersion: 0,
         sceneRevision: s.sceneRevision + 1,
@@ -253,6 +261,7 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
         walls: seed.walls,
         furniture: seed.furniture,
         selectedWallId: null,
+        selectedRoomId: null,
         selectedFurnitureId: seed.furniture[0]?.id ?? null,
         pendingWallStart: null,
         sceneRevision: s.sceneRevision + 1,
@@ -261,11 +270,15 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
     },
 
     selectFurniture(id) {
-      set((s) => ({
-        selectedFurnitureId: id,
-        selectedWallId: id ? null : s.selectedWallId,
-        sceneRevision: s.sceneRevision + 1,
-      }));
+      set((s) => {
+        const target = id ? s.furniture.find((item) => item.id === id) : null;
+        return {
+          selectedFurnitureId: id,
+          selectedWallId: id ? null : s.selectedWallId,
+          selectedRoomId: target?.roomId ?? s.selectedRoomId,
+          sceneRevision: s.sceneRevision + 1,
+        };
+      });
     },
 
     selectWall(wallId) {
@@ -274,6 +287,21 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
         selectedFurnitureId: wallId ? null : s.selectedFurnitureId,
         sceneRevision: s.sceneRevision + 1,
       }));
+    },
+
+    selectRoom(roomId) {
+      set((s) => {
+        const validRoomId = roomId && s.rooms.some((room) => room.id === roomId) ? roomId : null;
+        if (validRoomId === s.selectedRoomId && (!validRoomId || (!s.selectedFurnitureId && !s.selectedWallId))) {
+          return {};
+        }
+        return {
+          selectedRoomId: validRoomId,
+          selectedFurnitureId: validRoomId ? null : s.selectedFurnitureId,
+          selectedWallId: validRoomId ? null : s.selectedWallId,
+          sceneRevision: s.sceneRevision + 1,
+        };
+      });
     },
 
     clearSelection() {
@@ -788,6 +816,14 @@ export const useFloorplanStore = create<FloorplanState>((set, get) => {
           syncError: null,
         });
       } catch (err) {
+        if (err instanceof ApiError && err.status === 409) {
+          await get().loadFloorplan();
+          set({
+            syncStatus: 'error',
+            syncError: '户型已被其他窗口更新，已载入最新版本，请重做刚才的修改',
+          });
+          return;
+        }
         set({
           syncStatus: 'error',
           syncError: toChineseErrorMessage(err, '保存户型失败，请检查网络后重试'),

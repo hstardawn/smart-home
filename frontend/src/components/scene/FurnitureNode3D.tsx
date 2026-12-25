@@ -13,8 +13,10 @@ interface FurnitureNode3DProps {
   isSelected: boolean;
   canDrag: boolean;
   ignorePointer?: boolean;
+  showPlanHandles?: boolean;
   onSelect: (id: string) => void;
   onStartDrag: (id: string, e: ThreeEvent<PointerEvent>) => void;
+  onRotate?: (id: string) => void;
 }
 
 /**
@@ -31,7 +33,7 @@ function kelvinToSoftRgb(kelvin: number): [number, number, number] {
 }
 
 export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
-  ({ item, theme, isSelected, canDrag, ignorePointer = false, onSelect, onStartDrag }) => {
+  ({ item, theme, isSelected, canDrag, ignorePointer = false, showPlanHandles = false, onSelect, onStartDrag, onRotate }) => {
     const invalidate = useThree((s) => s.invalidate);
     const device = useDeviceStore((s) => (item.deviceId ? s.devicesById[item.deviceId] : undefined));
 
@@ -44,6 +46,8 @@ export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
       item.category === 'curtain' ? Number(device?.state.openness ?? 50) / 100 : 0.5
     );
     const acLouverRef = useRef<THREE.Mesh>(null);
+    const lockBoltRef = useRef<THREE.Mesh>(null);
+    const lockProgressRef = useRef<number>(item.category === 'lock' && device?.state.locked === false ? 1 : 0);
     const lightMatRef = useRef<THREE.MeshStandardMaterial>(null);
     const pointLightRef = useRef<THREE.PointLight>(null);
 
@@ -81,7 +85,7 @@ export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
 
     useEffect(() => {
       invalidate();
-    }, [curtainTargetOpenness, acPower, acMode, theme, invalidate]);
+    }, [curtainTargetOpenness, acPower, acMode, lockLocked, theme, invalidate]);
 
     /**
      * 30 FPS performance red-line compliance:
@@ -120,6 +124,16 @@ export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
           invalidate();
         }
       }
+
+      if (item.category === 'lock' && lockBoltRef.current) {
+        const target = lockLocked ? 0 : 1;
+        const diff = target - lockProgressRef.current;
+        if (Math.abs(diff) > 0.004) {
+          lockProgressRef.current += diff * Math.min(1, dt * 10);
+          lockBoltRef.current.position.x = lockProgressRef.current * w * 0.14;
+          invalidate();
+        }
+      }
     });
 
     const handlePointerDown = (e: ThreeEvent<PointerEvent>) => {
@@ -155,14 +169,31 @@ export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
     const sofaFabric = isNight ? '#7c7265' : '#ebe3d5';
     const oakWood = isNight ? '#7c5f42' : '#c6a279';
     const linenWhite = isNight ? '#9ca3af' : '#f7f5f0';
+    const floorLocalY = -item.position[1] - h * 0.5 + 0.032;
+    const hasFloorContact = item.position[1] <= 0.15 && !['light', 'curtain', 'ac', 'lock'].includes(item.category);
+    const contactRadius = Math.max(w, d) * 0.5 + 0.12;
 
     return (
       <group position={transform.position} rotation={transform.rotation} onPointerDown={handlePointerDown}>
+        {hasFloorContact && (
+          <mesh position={[0, floorLocalY, 0]} rotation={[-Math.PI / 2, 0, 0]} scale={[contactRadius * 0.88, contactRadius * 0.66, 1]}>
+            <circleGeometry args={[1, 18]} />
+            <meshBasicMaterial color="#27303c" transparent opacity={isNight ? 0.22 : 0.09} depthWrite={false} />
+          </mesh>
+        )}
+
         {/* Subtle warm floor halo when selected */}
         {isSelected && (
           <mesh position={[0, -item.position[1] - h * 0.5 + 0.025, 0]} rotation={[-Math.PI / 2, 0, 0]}>
             <ringGeometry args={[Math.max(w, d) * 0.54, Math.max(w, d) * 0.62, 32]} />
             <meshBasicMaterial color="#e59a3c" transparent opacity={0.72} side={THREE.DoubleSide} />
+          </mesh>
+        )}
+
+        {isSelected && (
+          <mesh>
+            <boxGeometry args={[w + 0.035, h + 0.035, d + 0.035]} />
+            <meshBasicMaterial color="#e59a3c" transparent opacity={0.32} wireframe depthWrite={false} />
           </mesh>
         )}
 
@@ -320,6 +351,14 @@ export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
               <boxGeometry args={[w, h, d]} />
               <meshStandardMaterial color="#2c323d" metalness={0.45} roughness={0.35} />
             </mesh>
+            <mesh ref={lockBoltRef} position={[0, h * 0.08, d * 0.56]}>
+              <boxGeometry args={[w * 0.42, h * 0.14, d * 0.28]} />
+              <meshStandardMaterial
+                color={lockLocked ? '#94a3b8' : '#e59a3c'}
+                metalness={0.58}
+                roughness={0.3}
+              />
+            </mesh>
             <mesh position={[0, 0.06, d * 0.52]}>
               <circleGeometry args={[0.03, 16]} />
               <meshStandardMaterial
@@ -330,10 +369,52 @@ export const FurnitureNode3D: React.FC<FurnitureNode3DProps> = React.memo(
             </mesh>
           </group>
         ) : (
-          <mesh castShadow receiveShadow>
-            <boxGeometry args={[w, h, d]} />
-            <meshStandardMaterial color={oakWood} roughness={0.72} />
-          </mesh>
+          <group>
+            <mesh castShadow receiveShadow>
+              <boxGeometry args={[w, h, d]} />
+              <meshStandardMaterial color={item.category === 'appliance' ? (isNight ? '#536071' : '#eef0f2') : oakWood} roughness={0.72} />
+            </mesh>
+            <mesh position={[0, h * 0.47, 0]} castShadow>
+              <boxGeometry args={[w * 1.015, 0.04, d * 1.015]} />
+              <meshStandardMaterial color={isNight ? '#8a735a' : '#d7b58c'} roughness={0.58} />
+            </mesh>
+          </group>
+        )}
+
+        {showPlanHandles && isSelected && (
+          <group position={[0, floorLocalY + 0.012, 0]}>
+            {[
+              { pos: [0, 0, d * 0.5 + 0.07] as [number, number, number], size: [w + 0.18, 0.012, 0.024] as [number, number, number] },
+              { pos: [0, 0, -d * 0.5 - 0.07] as [number, number, number], size: [w + 0.18, 0.012, 0.024] as [number, number, number] },
+              { pos: [w * 0.5 + 0.07, 0, 0] as [number, number, number], size: [0.024, 0.012, d + 0.18] as [number, number, number] },
+              { pos: [-w * 0.5 - 0.07, 0, 0] as [number, number, number], size: [0.024, 0.012, d + 0.18] as [number, number, number] },
+            ].map((edge, index) => (
+              <mesh key={index} position={edge.pos}>
+                <boxGeometry args={edge.size} />
+                <meshBasicMaterial color="#e59a3c" />
+              </mesh>
+            ))}
+            <mesh position={[0, 0, d * 0.5 + 0.22]}>
+              <boxGeometry args={[0.018, 0.01, 0.18]} />
+              <meshBasicMaterial color="#e59a3c" />
+            </mesh>
+            <mesh
+              position={[0, 0, d * 0.5 + 0.39]}
+              rotation={[-Math.PI / 2, 0, 0]}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRotate?.(item.id);
+              }}
+            >
+              <circleGeometry args={[0.12, 20]} />
+              <meshBasicMaterial color="#e59a3c" />
+            </mesh>
+            <mesh position={[0, 0.006, d * 0.5 + 0.39]} rotation={[-Math.PI / 2, 0, 0]}>
+              <ringGeometry args={[0.105, 0.14, 24]} />
+              <meshBasicMaterial color="#fff7e8" />
+            </mesh>
+          </group>
         )}
 
         {/* Single Minimal Translucent Floating Callout ONLY on Selected Item */}

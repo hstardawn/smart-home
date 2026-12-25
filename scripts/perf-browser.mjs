@@ -38,19 +38,17 @@ async function loginIfNeeded(page) {
     await username.fill(ADMIN_USER);
     const password = page.locator('input[name="password"], input[placeholder*="密码"], input[type="password"]').first();
     await password.fill(ADMIN_PASSWORD);
-    await page.getByRole('button', { name: /登录/ }).first().click();
+    await page.getByRole('button', { name: /^登录$/ }).first().click();
   }
-  await page.waitForSelector('.app-shell, [aria-label*="3D"], button:has-text("编辑平面图")', { timeout: 15000 });
+  await page.waitForSelector('.dashboard-page, .workspace-v2-root', { timeout: 15000 });
 }
 
-async function openAccountDrawer(page) {
-  const trigger = page.locator('button.user-avatar-btn, button[title*="联调"]').first();
-  assert.ok(await trigger.isVisible().catch(() => false), '应存在账号与联调工具入口按钮');
+async function openAccountPopover(page) {
+  const trigger = page.locator('button.user-avatar-btn').first();
+  assert.ok(await trigger.isVisible().catch(() => false), '应存在账号入口按钮');
   await trigger.click();
-  const dialog = page.locator('.dev-popover, [role="dialog"][aria-label*="联调"]').first();
+  const dialog = page.locator('.account-popover').first();
   await dialog.waitFor({ state: 'visible', timeout: 5000 });
-  const text = await dialog.innerText();
-  assert.match(text, /联调|压测|家具|验收/, '账号 Drawer 应展示联调与验收工具');
   return { trigger, dialog };
 }
 
@@ -67,15 +65,11 @@ async function openManagementDrawer(page) {
   return { trigger, drawer };
 }
 
-async function toggleStress50(page, dialog) {
-  const enter = dialog.getByRole('button', { name: /50\s*件.*(压测|家具)|压力.*50/ }).first();
-  assert.ok(await enter.isVisible().catch(() => false), '管理 Drawer 中应存在 50 件家具压测开关');
-  await enter.click();
-  await page.waitForFunction(
-    () => document.body.innerText.includes('退出 50 件压测') || /50\s*件.*已开启/.test(document.body.innerText),
-    null,
-    { timeout: 8000 }
-  );
+async function gotoNavigationView(page, label) {
+  const button = page.locator('.v2-nav-item').filter({ hasText: label }).first();
+  assert.ok(await button.isVisible().catch(() => false), `应存在工作台导航：${label}`);
+  await button.click();
+  await page.waitForTimeout(500);
 }
 
 async function verifyFpsDisplay(page) {
@@ -173,25 +167,70 @@ try {
   assert.equal(viewport.width, 1366, '桌面验收视口宽度应为 1366');
   assert.equal(viewport.height, 768, '桌面验收视口高度应为 768');
   assert.ok(viewport.scrollWidth <= viewport.width + 2, `1366×768 页面不应出现横向溢出，scrollWidth=${viewport.scrollWidth}`);
+  const defaultBodyText = await page.locator('body').innerText();
+  assert.ok(!/50\s*件压测|模拟下次 504|过期丢弃/.test(defaultBodyText), '默认产品界面不应暴露联调与压测工具');
+  assert.ok(!/http_(?:get|post|put|patch|delete)/i.test(defaultBodyText), '最近活动不应泄露原始 http_* 动作名');
 
-  const { trigger, dialog } = await openAccountDrawer(page);
-  await toggleStress50(page, dialog);
+  // 默认账号抽屉只保留账号操作，不出现调试注入。
+  const defaultAccount = await openAccountPopover(page);
+  const defaultText = await defaultAccount.dialog.innerText();
+  assert.match(defaultText, /切换账号|退出登录/, '默认账号抽屉应保留账号操作');
+  assert.ok(!/50\s*件压测|模拟下次 504|模拟断线/.test(defaultText), '默认模式不应显示联调工具');
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(200);
+
+  // 管理员显式 ?debug=1 后才开放 50 件压测工具。
+  await page.goto(`${BASE_URL}/?debug=1`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+  await loginIfNeeded(page);
+  const debugAccount = await openAccountPopover(page);
+  const enter = debugAccount.dialog.getByRole('button', { name: /50\s*件.*(压测|家具)|压力.*50/ }).first();
+  assert.ok(await enter.isVisible().catch(() => false), '?debug=1 账号抽屉应显示 50 件家具压测开关');
+  await enter.click();
+  await page.waitForFunction(() => document.body.innerText.includes('退出 50 件压测'), null, { timeout: 8000 });
+  await page.keyboard.press('Escape');
+
+  await gotoNavigationView(page, '3D 空间');
+  await page.waitForSelector('canvas', { timeout: 10000 });
   const fps = await verifyFpsDisplay(page);
 
-  const exitStress = dialog.getByRole('button', { name: /退出 50 件压测/ }).first();
-  if (await exitStress.isVisible().catch(() => false)) {
-    await exitStress.click();
-    await page.waitForFunction(() => document.body.innerText.includes('50 件家具压测'), null, { timeout: 5000 });
-  }
-  await trigger.click();
+  const exitAccount = await openAccountPopover(page);
+  const exitStress = exitAccount.dialog.getByRole('button', { name: /退出 50 件压测/ }).first();
+  assert.ok(await exitStress.isVisible().catch(() => false), '应能退出 50 件压测');
+  await exitStress.click();
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(300);
 
   await toggleLivingLight(page);
   await activateHomeScene(page);
 
   const { drawer } = await openManagementDrawer(page);
   assert.ok((await drawer.innerText()).length > 0, '管理中心 Drawer 内容不应为空');
+  await drawer.getByRole('tab', { name: /环境模拟/ }).first().click();
+  await page.waitForTimeout(300);
+  assert.match(await drawer.innerText(), /自主环境模拟|保存模拟设置/, '管理中心应展示自主环境模拟设置');
+  await drawer.getByRole('tab', { name: /场景规则/ }).first().click();
+  await page.waitForTimeout(300);
+  assert.match(await drawer.innerText(), /从当前状态生成/, '场景规则应提供从当前状态生成入口');
+  await drawer.getByRole('button', { name: /从当前状态生成/ }).first().click();
+  const sceneModal = page.locator('.ant-modal').first();
+  await sceneModal.waitFor({ state: 'visible', timeout: 5000 });
+  assert.match(await sceneModal.innerText(), /保存前动作预览/, '场景编辑应展示可读保存前预览');
+  await sceneModal.getByRole('button', { name: /取消/ }).click();
+  await page.waitForTimeout(250);
+  await page.keyboard.press('Escape');
+  await page.waitForTimeout(250);
 
-  console.log(`浏览器验收通过：1366×768 无横向溢出，登录、50 件家具开关、帧率显示（约 ${fps.displayedFps} FPS）、设备控制、场景、管理 Drawer 正常。`);
+  // 1024×768 平板/投屏宽度同样不应产生横向溢出。
+  await page.setViewportSize({ width: 1024, height: 768 });
+  await page.waitForTimeout(500);
+  const compactWidth = await page.evaluate(() => ({
+    width: window.innerWidth,
+    scrollWidth: document.documentElement.scrollWidth,
+  }));
+  assert.equal(compactWidth.width, 1024, '紧凑验收视口宽度应为 1024');
+  assert.ok(compactWidth.scrollWidth <= compactWidth.width + 2, `1024×768 页面不应出现横向溢出，scrollWidth=${compactWidth.scrollWidth}`);
+
+  console.log(`浏览器验收通过：1366×768 与 1024×768 无横向溢出，默认/调试模式隔离、全屋总览、50 件家具开关、帧率显示（约 ${fps.displayedFps} FPS）、设备控制、场景、环境模拟与场景生成器正常。`);
 } catch (error) {
   if (browser === undefined && /Executable doesn't exist|browserType\.launch/.test(String(error?.message))) {
     console.log(`本地 Playwright 已安装但无法启动 Chromium，跳过浏览器性能验收：${error.message}`);

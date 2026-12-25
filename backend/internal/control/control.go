@@ -87,7 +87,7 @@ func (s *Service) SendCommand(ctx context.Context, req model.DeviceCommandReques
 	if err != nil {
 		return nil, err
 	}
-	if user, ok := auth.UserFromContext(ctx); ok && !auth.CanControlDevice(user, current.RoomID, deviceKind(current)) {
+	if user, ok := auth.UserFromContext(ctx); ok && !auth.CanControlDevice(user, current.RoomID, s.deviceKind(ctx, current)) {
 		return nil, fmt.Errorf("%w: 当前角色无权控制该设备", ErrForbidden)
 	}
 
@@ -230,6 +230,15 @@ func (s *Service) applyPatchContinue(ctx context.Context, deviceID string, patch
 }
 
 func (s *Service) History(ctx context.Context, deviceID, rangeKey string) (*model.DeviceHistoryResponse, error) {
+	device, err := s.getDevice(ctx, deviceID)
+	if err != nil {
+		return nil, err
+	}
+	if actor, ok := auth.UserFromContext(ctx); ok && actor.Role == auth.RoleGuest {
+		if !auth.CanAccessRoom(actor, device.RoomID) || s.deviceKind(ctx, device) == "lock" {
+			return nil, fmt.Errorf("%w: 访客无权查看该设备历史", ErrForbidden)
+		}
+	}
 	out, err := s.store.History(ctx, deviceID, rangeKey)
 	return out, normalize(err)
 }

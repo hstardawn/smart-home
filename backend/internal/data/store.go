@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/hstardawn/smart-home/backend/internal/data/query"
@@ -22,8 +23,9 @@ import (
 var ErrRequestConflict = errors.New("requestId already used with a different payload")
 
 type Store struct {
-	db *gorm.DB
-	q  *query.Query
+	db          *gorm.DB
+	q           *query.Query
+	floorplanMu sync.Mutex
 }
 
 func Open(dsn string) (*Store, error) {

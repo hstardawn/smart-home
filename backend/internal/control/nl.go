@@ -50,7 +50,7 @@ func (s *Service) NLCommand(ctx context.Context, text, sessionID string) (*model
 	}
 	interp := strategy.InterpretNL(text, snap.Devices, rooms, sessionPtr)
 	if interp.Error != "" {
-		return rejectedNL(requestID, session.ID, "未能识别或未找到设备", interp.Error), nil
+		return rejectedInterpretation(requestID, session.ID, interp), nil
 	}
 
 	deviceByID := make(map[string]model.DeviceDTO, len(snap.Devices))
@@ -62,7 +62,7 @@ func (s *Service) NLCommand(ctx context.Context, text, sessionID string) (*model
 		allowed := make([]strategy.NLCandidate, 0, len(interp.Candidates))
 		for _, candidate := range interp.Candidates {
 			d, exists := deviceByID[candidate.DeviceID]
-			if exists && auth.CanControlDevice(actor, d.RoomID, deviceKind(&d)) {
+			if exists && auth.CanControlDevice(actor, d.RoomID, s.deviceKind(ctx, &d)) {
 				allowed = append(allowed, candidate)
 			}
 		}
@@ -89,7 +89,7 @@ func (s *Service) NLCommand(ctx context.Context, text, sessionID string) (*model
 		}
 	}
 	if interp.Error != "" {
-		return rejectedNL(requestID, session.ID, "未能识别或未找到设备", interp.Error), nil
+		return rejectedInterpretation(requestID, session.ID, interp), nil
 	}
 	if interp.Selected == nil {
 		return rejectedNL(requestID, session.ID, "未找到可控设备", "当前没有匹配该房间或类型的设备。"), nil
@@ -98,7 +98,7 @@ func (s *Service) NLCommand(ctx context.Context, text, sessionID string) (*model
 	if !exists {
 		return rejectedNL(requestID, session.ID, "设备不存在", "目标设备已不存在，请重新选择。"), nil
 	}
-	if !auth.CanControlDevice(actor, device.RoomID, deviceKind(&device)) {
+	if !auth.CanControlDevice(actor, device.RoomID, s.deviceKind(ctx, &device)) {
 		return nil, fmt.Errorf("%w: guest 仅可控制客厅灯与窗帘", ErrForbidden)
 	}
 
@@ -178,7 +178,7 @@ func (s *Service) ConfirmAction(ctx context.Context, token string) (*model.NLCom
 	if err := decodeRawJSON(record.Patch, &patch); err != nil {
 		return rejectedNL(requestID, "", "确认内容损坏", "无法解析待执行动作。"), nil
 	}
-	if !auth.CanControlDevice(actor, device.RoomID, deviceKind(device)) {
+	if !auth.CanControlDevice(actor, device.RoomID, s.deviceKind(ctx, device)) {
 		return nil, fmt.Errorf("%w: guest 仅可控制客厅灯与窗帘", ErrForbidden)
 	}
 	if err := s.executeNLPatch(ctx, actor, device, patch, requestID); err != nil {
@@ -219,6 +219,14 @@ func rejectedNL(requestID, sessionID, summary, explanation string) *model.NLComm
 		RequestID: requestID, SessionID: sessionID, Status: "rejected",
 		Summary: summary, Explanation: explanation,
 	}
+}
+
+func rejectedInterpretation(requestID, sessionID string, interp strategy.NLInterpretation) *model.NLCommandResponse {
+	summary := interp.ErrorSummary
+	if summary == "" {
+		summary = "未能识别或未找到设备"
+	}
+	return rejectedNL(requestID, sessionID, summary, interp.Error)
 }
 
 func primaryKey(patch map[string]any) string {

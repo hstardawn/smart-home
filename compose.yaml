@@ -28,6 +28,9 @@ services:
       DATABASE_URL: postgres://smart:${POSTGRES_PASSWORD:-localdemo}@db:5432/smart?sslmode=disable
       JWT_SECRET: ${JWT_SECRET:-}
       SEED_MODE: ${SEED_MODE:-demo}
+      SIMULATE_ENV: ${SIMULATE_ENV:-true}
+      ENV_SIM_INTERVAL_SECONDS: ${ENV_SIM_INTERVAL_SECONDS:-15}
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
       PORT: "8080"
     expose:
       - "8080"

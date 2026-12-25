@@ -4,6 +4,8 @@ import (
 	"context"
 	"log"
 	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/hstardawn/smart-home/backend/internal/auth"
@@ -35,6 +37,12 @@ func main() {
 	hub := presentation.NewHub()
 	service := control.New(store, hub.Broadcast)
 	router := presentation.NewRouter(service, hub, authService)
+	simEnabled, simIntervalSeconds := environmentSimulationConfig()
+	if _, err := service.UpdateEnvironmentSimulation(control.EnvironmentSimulationPatch{
+		Enabled: &simEnabled, IntervalSeconds: &simIntervalSeconds,
+	}); err != nil {
+		log.Fatalf("configure environment simulation: %v", err)
+	}
 
 	envInterval := 15 * time.Second
 	if raw := os.Getenv("STRATEGY_SCAN_INTERVAL"); raw != "" {
@@ -54,4 +62,24 @@ func main() {
 	if err := router.Run(":" + port); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func environmentSimulationConfig() (bool, int) {
+	enabled := true
+	if raw := strings.TrimSpace(os.Getenv("SIMULATE_ENV")); raw != "" {
+		if parsed, err := strconv.ParseBool(raw); err == nil {
+			enabled = parsed
+		} else {
+			log.Printf("invalid SIMULATE_ENV=%q, using default true", raw)
+		}
+	}
+	intervalSeconds := control.DefaultEnvironmentSimulationIntervalSeconds
+	if raw := strings.TrimSpace(os.Getenv("ENV_SIM_INTERVAL_SECONDS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed >= control.MinEnvironmentSimulationIntervalSeconds && parsed <= control.MaxEnvironmentSimulationIntervalSeconds {
+			intervalSeconds = parsed
+		} else {
+			log.Printf("invalid ENV_SIM_INTERVAL_SECONDS=%q, using default %d", raw, intervalSeconds)
+		}
+	}
+	return enabled, intervalSeconds
 }

@@ -13,10 +13,12 @@ import {
   FurnitureItemSchema,
   normalizeEnvironmentEvaluation,
   normalizeEnvironmentReading,
+  normalizeEnvironmentSimulation,
   normalizeAutomationRule,
   normalizeHabitSuggestion,
   normalizeScene,
   sanitizeFloorplanPayload,
+  type ActivityItem,
   type AuthUser,
   type AutomationRule,
   type CapabilitySpec,
@@ -24,12 +26,15 @@ import {
   type DeviceCommandRequest,
   type DeviceCommandResponse,
   type DeviceDTO,
+  type DashboardSummary,
   type DeviceHistoryResponse,
   type DeviceSnapshotResponse,
   type DeviceTypeDTO,
   type EnvironmentEvaluation,
   type EnvironmentReading,
   type EnvironmentReadingInput,
+  type EnvironmentSimulation,
+  type EnvironmentSimulationInput,
   type FloorplanDTO,
   type FurnitureItem,
   type HabitMiningResponse,
@@ -51,6 +56,7 @@ const MOCK_SERVER_FLOORPLAN_KEY = '__lumina_mock_server_floorplan_v2__';
 const MOCK_SERVER_DEVICES_KEY = '__lumina_mock_server_devices_v1__';
 const MOCK_SERVER_TYPES_KEY = '__lumina_mock_server_types_v1__';
 const MOCK_SERVER_ENV_KEY = '__lumina_mock_server_env_v1__';
+const MOCK_SERVER_SIMULATION_KEY = '__lumina_mock_server_simulation_v1__';
 const MOCK_SERVER_CONFIG_KEY = '__lumina_mock_server_config_v1__';
 const MOCK_SERVER_SCENES_KEY = '__lumina_mock_server_scenes_v1__';
 const MOCK_SERVER_AUTOMATIONS_KEY = '__lumina_mock_server_automations_v1__';
@@ -525,6 +531,19 @@ function defaultEnvironmentReadings(): EnvironmentReading[] {
 
 let mockEnvReadings: EnvironmentReading[] = readStorage(MOCK_SERVER_ENV_KEY, defaultEnvironmentReadings).map(normalizeEnvironmentReading);
 
+function defaultEnvironmentSimulation(): EnvironmentSimulation {
+  return {
+    enabled: true,
+    intervalSeconds: 15,
+    status: 'running',
+    lastPolicyExplanation: '模拟器按 15 秒间隔平滑更新环境并评估策略',
+  };
+}
+
+let mockSimulation: EnvironmentSimulation = normalizeEnvironmentSimulation(
+  readStorage<unknown>(MOCK_SERVER_SIMULATION_KEY, defaultEnvironmentSimulation)
+);
+
 function defaultConfigs(): StrategyConfig {
   return {
     summerTargetTemp: 26,
@@ -643,6 +662,131 @@ let mockSuggestions: HabitSuggestionCard[] = [
 ];
 
 const mockNlSessions = new Map<string, { lastDeviceId?: string; lastDomain?: string }>();
+
+const mockActivityLog: ActivityItem[] = [];
+
+function recordMockActivity(item: ActivityItem): void {
+  mockActivityLog.unshift(item);
+  if (mockActivityLog.length > 200) mockActivityLog.length = 200;
+}
+
+function mockDeviceIsActive(device: DeviceDTO): boolean {
+  if (typeof device.state.power === 'boolean') return device.state.power;
+  if (typeof device.state.openness === 'number') return device.state.openness > 0;
+  return device.manualOverrides.some((override) => override.active);
+}
+
+function mockDeviceStateSummary(device: DeviceDTO): string {
+  if (typeof device.state.power === 'boolean' && !device.state.power) return '已关闭';
+  if (typeof device.state.targetTemp === 'number') return `目标温度 ${device.state.targetTemp}°C`;
+  if (typeof device.state.brightness === 'number') {
+    return `亮度 ${device.state.brightness}%`;
+  }
+  if (typeof device.state.openness === 'number') return `开合 ${device.state.openness}%`;
+  if (typeof device.state.locked === 'boolean') return device.state.locked ? '已上锁' : '已解锁';
+  if (typeof device.state.targetHumidity === 'number') return `目标湿度 ${device.state.targetHumidity}%`;
+  return device.online ? '在线' : '离线';
+}
+
+function mockAverage(values: number[]): number | undefined {
+  const finite = values.filter((value) => Number.isFinite(value));
+  if (finite.length === 0) return undefined;
+  return Math.round((finite.reduce((sum, value) => sum + value, 0) / finite.length) * 10) / 10;
+}
+
+function mockRoomName(roomId: string): string {
+  const floorplan = loadServerFloorplan();
+  return floorplan.rooms.find((room) => room.id === roomId)?.name ?? roomId;
+}
+
+function buildMockDashboardSummary(): DashboardSummary {
+  const floorplan = loadServerFloorplan();
+  const onlineReadings = mockEnvReadings.filter((reading) => reading.sensorOnline);
+  const ambientTemps = mockDevices
+    .map((device) => device.state.ambientTemp)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
+  const offlineDevices = mockDevices.filter((device) => !device.online).length;
+  const offlineSensors = mockEnvReadings.filter((reading) => !reading.sensorOnline).length;
+  const humidityHigh = Number(mockConfigs.humidityHigh ?? 70);
+  const illuminanceLow = Number(mockConfigs.illuminanceLow ?? 150);
+  const rooms = floorplan.rooms.map((room) => {
+    const reading = mockEnvReadings.find((item) => item.roomId === room.id);
+    const roomDevices = mockDevices.filter((device) => device.roomId === room.id);
+    const alarms: string[] = [];
+    if (reading && !reading.sensorOnline) alarms.push('环境传感器离线');
+    if (reading && reading.humidity >= humidityHigh) alarms.push(`湿度偏高 ${reading.humidity}%`);
+    if (reading && reading.occupancy && reading.illuminance < illuminanceLow) alarms.push('有人但光照偏低');
+    const offlineInRoom = roomDevices.filter((device) => !device.online).length;
+    if (offlineInRoom > 0) alarms.push(`${offlineInRoom} 台设备离线`);
+    return {
+      roomId: room.id,
+      name: room.name,
+      temperature: reading?.temperature,
+      humidity: reading?.humidity,
+      illuminance: reading?.illuminance,
+      occupancy: reading?.occupancy,
+      sensorOnline: reading?.sensorOnline,
+      deviceCount: roomDevices.length,
+      onlineDeviceCount: roomDevices.filter((device) => device.online).length,
+      activeDeviceCount: roomDevices.filter(mockDeviceIsActive).length,
+      alarmCount: alarms.length,
+      alarms,
+      updatedAt: reading?.updatedAt,
+    };
+  });
+  return {
+    generatedAt: new Date().toISOString(),
+    averageTemperature: mockAverage(onlineReadings.map((reading) => reading.temperature)) ?? mockAverage(ambientTemps),
+    averageHumidity: mockAverage(onlineReadings.map((reading) => reading.humidity)),
+    totalDevices: mockDevices.length,
+    onlineDevices: mockDevices.filter((device) => device.online).length,
+    activeDevices: mockDevices.filter(mockDeviceIsActive).length,
+    offlineDevices,
+    offlineAlerts: offlineDevices + offlineSensors,
+    rooms,
+    source: 'mock-derived',
+  };
+}
+
+function buildMockActivityTimeline(limit: number): ActivityItem[] {
+  const items: ActivityItem[] = [...mockActivityLog];
+  const loggedDeviceKeys = new Set(
+    items.filter((item) => item.deviceId).map((item) => `${item.deviceId}|${item.timestamp}`)
+  );
+  const loggedEnvKeys = new Set(
+    items.filter((item) => item.roomId).map((item) => `${item.roomId}|${item.timestamp}`)
+  );
+  for (const device of mockDevices) {
+    if (!device.updatedAt) continue;
+    if (loggedDeviceKeys.has(`${device.deviceId}|${device.updatedAt}`)) continue;
+    items.push({
+      id: `device-${device.deviceId}-${device.updatedAt}`,
+      type: 'device',
+      title: `${device.name} 状态已同步`,
+      description: `${device.deviceType} · ${mockDeviceStateSummary(device)}`,
+      timestamp: device.updatedAt,
+      roomId: device.roomId,
+      deviceId: device.deviceId,
+      status: device.online ? 'online' : 'offline',
+    });
+  }
+  for (const reading of mockEnvReadings) {
+    if (!reading.updatedAt) continue;
+    if (loggedEnvKeys.has(`${reading.roomId}|${reading.updatedAt}`)) continue;
+    items.push({
+      id: `env-${reading.roomId}-${reading.updatedAt}`,
+      type: 'environment',
+      title: `${mockRoomName(reading.roomId)}环境读数更新`,
+      description: `温度 ${reading.temperature}°C · 湿度 ${reading.humidity}% · 光照 ${reading.illuminance}lx`,
+      timestamp: reading.updatedAt,
+      roomId: reading.roomId,
+      status: reading.sensorOnline ? 'online' : 'offline',
+    });
+  }
+  return items
+    .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime())
+    .slice(0, limit);
+}
 
 type WsSubscriber = (msg: WsInboundMessage) => void;
 const wsSubscribers = new Set<WsSubscriber>();
@@ -814,6 +958,16 @@ export const mockBackendTransport = {
   async getFloorplan(): Promise<FloorplanDTO> {
     await delay(60);
     return loadServerFloorplan();
+  },
+
+  async getDashboardSummary(): Promise<DashboardSummary> {
+    await delay(40);
+    return structuredClone(buildMockDashboardSummary());
+  },
+
+  async listActivity(limit = 12): Promise<ActivityItem[]> {
+    await delay(35);
+    return structuredClone(buildMockActivityTimeline(Math.max(1, Math.min(100, Math.floor(limit)))));
   },
 
   async putFloorplan(plan: FloorplanDTO): Promise<FloorplanDTO> {
@@ -996,6 +1150,21 @@ export const mockBackendTransport = {
       updatedAt,
       manualOverrides: structuredClone(device.manualOverrides),
     };
+    const capability = device.capabilities.find((item) => item.key === req.capabilityKey);
+    const capabilityUnit = capability && 'unit' in capability ? capability.unit ?? '' : '';
+    const valueLabel = typeof req.value === 'boolean'
+      ? req.value ? '开启' : '关闭'
+      : `${req.value}${capabilityUnit}`;
+    recordMockActivity({
+      id: `command-${req.requestId}`,
+      type: 'device',
+      title: `${device.name} · ${capability?.label ?? req.capabilityKey}${valueLabel}`,
+      description: '手动控制已同步到设备状态',
+      timestamp: updatedAt,
+      roomId: device.roomId,
+      deviceId: device.deviceId,
+      status: 'success',
+    });
     mockCommandReceipts.set(req.requestId, { payloadKey, response });
     persistDevices();
     broadcastDelta({
@@ -1091,6 +1260,15 @@ export const mockBackendTransport = {
       execution.reason = thermal.reason;
       execution.explanation = thermal.reason;
     }
+    recordMockActivity({
+      id: `scene-${executionId}-start`,
+      type: 'scene',
+      title: `场景「${scene.name}」开始执行`,
+      description: thermal?.reason ?? scene.description,
+      timestamp: execution.startedAt ?? new Date().toISOString(),
+      sceneId,
+      status: 'RUNNING',
+    });
 
     const runActions = async () => {
       const failures: string[] = [];
@@ -1122,6 +1300,15 @@ export const mockBackendTransport = {
       execution.failures = failures;
       execution.explanation = failures.length > 0 ? `部分动作执行失败：${failures.join('；')}` : '场景动作已全部执行完成';
       execution.finishedAt = new Date().toISOString();
+      recordMockActivity({
+        id: `scene-${executionId}-finish`,
+        type: 'scene',
+        title: `场景「${scene.name}」${failures.length > 0 ? '部分完成' : '执行完成'}`,
+        description: execution.explanation,
+        timestamp: execution.finishedAt,
+        sceneId,
+        status: execution.status,
+      });
       broadcastSceneProgress(execution);
     };
     void runActions();
@@ -1162,6 +1349,15 @@ export const mockBackendTransport = {
       reading: next,
       updatedAt: next.updatedAt,
     };
+    recordMockActivity({
+      id: `env-update-${roomId}-${next.updatedAt ?? Date.now()}`,
+      type: 'environment',
+      title: `${mockRoomName(roomId)}环境读数已更新`,
+      description: `温度 ${next.temperature}°C · 湿度 ${next.humidity}% · 光照 ${next.illuminance}lx`,
+      timestamp: next.updatedAt ?? new Date().toISOString(),
+      roomId,
+      status: next.sensorOnline ? 'online' : 'offline',
+    });
     broadcastWs(message);
     return structuredClone(next);
   },
@@ -1210,7 +1406,52 @@ export const mockBackendTransport = {
       explanations,
       evaluatedAt: new Date().toISOString(),
     };
-    return normalizeEnvironmentEvaluation(evaluation);
+    const normalizedEvaluation = normalizeEnvironmentEvaluation(evaluation);
+    if (mockSimulation.enabled) {
+      mockSimulation = normalizeEnvironmentSimulation({
+        ...mockSimulation,
+        status: 'running',
+        lastUpdatedAt: normalizedEvaluation.evaluatedAt ?? new Date().toISOString(),
+        lastPolicyExplanation: normalizedEvaluation.summary,
+      });
+      writeStorage(MOCK_SERVER_SIMULATION_KEY, mockSimulation);
+    }
+    return normalizedEvaluation;
+  },
+
+  async getEnvironmentSimulation(): Promise<EnvironmentSimulation> {
+    await delay(35);
+    return structuredClone(mockSimulation);
+  },
+
+  async updateEnvironmentSimulation(input: EnvironmentSimulationInput): Promise<EnvironmentSimulation> {
+    await delay(55);
+    const intervalSeconds = Math.round(Number(input.intervalSeconds));
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds < 5 || intervalSeconds > 300) {
+      throw mockError('环境模拟间隔必须在 5 到 300 秒之间', 400);
+    }
+    const enabled = Boolean(input.enabled);
+    const updatedAt = new Date().toISOString();
+    mockSimulation = normalizeEnvironmentSimulation({
+      ...mockSimulation,
+      enabled,
+      intervalSeconds,
+      status: enabled ? 'running' : 'stopped',
+      lastUpdatedAt: updatedAt,
+      lastPolicyExplanation: enabled
+        ? `自主环境模拟运行中，每 ${intervalSeconds} 秒更新环境并评估策略`
+        : '自主环境模拟已停止，环境读数保持当前值',
+    });
+    writeStorage(MOCK_SERVER_SIMULATION_KEY, mockSimulation);
+    recordMockActivity({
+      id: `simulation-${updatedAt}`,
+      type: 'environment',
+      title: enabled ? '自主环境模拟已开启' : '自主环境模拟已停止',
+      description: mockSimulation.lastPolicyExplanation,
+      timestamp: updatedAt,
+      status: enabled ? 'online' : 'offline',
+    });
+    return structuredClone(mockSimulation);
   },
 
   async getConfigs(): Promise<StrategyConfig> {

@@ -6,6 +6,10 @@ import type {
   EnvironmentEvaluation,
   EnvironmentReading,
   EnvironmentReadingInput,
+  EnvironmentSimulation,
+  EnvironmentSimulationInput,
+  HabitMiningResponse,
+  HabitSuggestionCard,
   SceneDTO,
   SceneExecution,
   SceneTriggerResponse,
@@ -17,21 +21,29 @@ import type {
 interface HomeManagementState {
   environment: EnvironmentReading[];
   evaluation: EnvironmentEvaluation | null;
+  environmentSimulation: EnvironmentSimulation | null;
   configs: StrategyConfig;
   scenes: SceneDTO[];
   automations: AutomationRule[];
+  suggestions: HabitSuggestionCard[];
   sceneProgressByExecution: Record<string, SceneExecution>;
   activeExecutionId: string | null;
   sceneNotice: string | null;
   loadingEnvironment: boolean;
+  loadingEnvironmentSimulation: boolean;
+  savingEnvironmentSimulation: boolean;
   loadingConfigs: boolean;
   loadingScenes: boolean;
   loadingAutomations: boolean;
+  loadingSuggestions: boolean;
+  miningHabits: boolean;
   error: string | null;
 
   loadEnvironment: () => Promise<void>;
   saveEnvironment: (roomId: string, input: EnvironmentReadingInput) => Promise<EnvironmentReading>;
   evaluateEnvironment: (payload?: Record<string, unknown>) => Promise<EnvironmentEvaluation>;
+  loadEnvironmentSimulation: () => Promise<void>;
+  saveEnvironmentSimulation: (input: EnvironmentSimulationInput) => Promise<EnvironmentSimulation>;
   loadConfigs: () => Promise<void>;
   saveConfigs: (config: StrategyConfig) => Promise<StrategyConfig>;
   loadScenes: () => Promise<void>;
@@ -47,25 +59,34 @@ interface HomeManagementState {
   createAutomation: (rule: Omit<AutomationRule, 'id'> & { id?: string }) => Promise<AutomationRule>;
   updateAutomation: (id: string, rule: Partial<AutomationRule>) => Promise<AutomationRule>;
   deleteAutomation: (id: string) => Promise<void>;
+  loadSuggestions: () => Promise<void>;
+  actOnSuggestion: (id: string, action: 'accept' | 'dismiss', sessionId?: string) => Promise<HabitSuggestionCard>;
+  mineHabits: (sessionId?: string) => Promise<HabitMiningResponse>;
   ingestSceneProgress: (message: WsSceneProgressMessage) => void;
   ingestEnvUpdated: (message: WsEnvUpdatedMessage) => void;
 }
 
 const terminalSceneStatuses = new Set(['SUCCEEDED', 'FAILED', 'PARTIAL', 'COMPLETED', 'CANCELLED']);
 
-export const useHomeManagementStore = create<HomeManagementState>((set) => ({
+export const useHomeManagementStore = create<HomeManagementState>((set, get) => ({
   environment: [],
   evaluation: null,
+  environmentSimulation: null,
   configs: {},
   scenes: [],
   automations: [],
+  suggestions: [],
   sceneProgressByExecution: {},
   activeExecutionId: null,
   sceneNotice: null,
   loadingEnvironment: false,
+  loadingEnvironmentSimulation: false,
+  savingEnvironmentSimulation: false,
   loadingConfigs: false,
   loadingScenes: false,
   loadingAutomations: false,
+  loadingSuggestions: false,
+  miningHabits: false,
   error: null,
 
   async loadEnvironment() {
@@ -101,11 +122,48 @@ export const useHomeManagementStore = create<HomeManagementState>((set) => ({
   async evaluateEnvironment(payload) {
     try {
       const evaluation = await apiClient.evaluateEnvironment(payload);
-      set({ evaluation, error: null });
+      set((state) => ({
+        evaluation,
+        environmentSimulation: state.environmentSimulation
+          ? {
+              ...state.environmentSimulation,
+              status: state.environmentSimulation.enabled ? 'running' : state.environmentSimulation.status,
+              lastUpdatedAt: evaluation.evaluatedAt ?? state.environmentSimulation.lastUpdatedAt,
+              lastPolicyExplanation: evaluation.summary ?? state.environmentSimulation.lastPolicyExplanation,
+            }
+          : state.environmentSimulation,
+        error: null,
+      }));
       return evaluation;
     } catch (err) {
       const message = toChineseErrorMessage(err, '环境策略评估失败');
       set({ error: message });
+      throw new Error(message);
+    }
+  },
+
+  async loadEnvironmentSimulation() {
+    set({ loadingEnvironmentSimulation: true, error: null });
+    try {
+      const environmentSimulation = await apiClient.getEnvironmentSimulation();
+      set({ environmentSimulation, loadingEnvironmentSimulation: false });
+    } catch (err) {
+      set({
+        loadingEnvironmentSimulation: false,
+        error: toChineseErrorMessage(err, '加载自主环境模拟状态失败'),
+      });
+    }
+  },
+
+  async saveEnvironmentSimulation(input) {
+    set({ savingEnvironmentSimulation: true, error: null });
+    try {
+      const environmentSimulation = await apiClient.updateEnvironmentSimulation(input);
+      set({ environmentSimulation, savingEnvironmentSimulation: false, error: null });
+      return environmentSimulation;
+    } catch (err) {
+      const message = toChineseErrorMessage(err, '保存自主环境模拟设置失败');
+      set({ savingEnvironmentSimulation: false, error: message });
       throw new Error(message);
     }
   },
@@ -267,6 +325,47 @@ export const useHomeManagementStore = create<HomeManagementState>((set) => ({
     } catch (err) {
       const message = toChineseErrorMessage(err, '删除自动化规则失败');
       set({ error: message });
+      throw new Error(message);
+    }
+  },
+
+  async loadSuggestions() {
+    set({ loadingSuggestions: true, error: null });
+    try {
+      const suggestions = await apiClient.listButlerSuggestions();
+      set({ suggestions, loadingSuggestions: false });
+    } catch (err) {
+      set({ loadingSuggestions: false, error: toChineseErrorMessage(err, '加载习惯建议失败') });
+    }
+  },
+
+  async actOnSuggestion(id, action, sessionId) {
+    try {
+      const updated = await apiClient.actOnButlerSuggestion(id, action, sessionId);
+      set((state) => ({
+        suggestions: state.suggestions.some((item) => item.id === id)
+          ? state.suggestions.map((item) => (item.id === id ? updated : item))
+          : [...state.suggestions, updated],
+        error: null,
+      }));
+      if (action === 'accept') void get().loadAutomations();
+      return updated;
+    } catch (err) {
+      const message = toChineseErrorMessage(err, '处理习惯建议失败');
+      set({ error: message });
+      throw new Error(message);
+    }
+  },
+
+  async mineHabits(sessionId) {
+    set({ miningHabits: true, error: null });
+    try {
+      const result = await apiClient.mineHabits(sessionId);
+      set({ suggestions: result.suggestions, miningHabits: false });
+      return result;
+    } catch (err) {
+      const message = toChineseErrorMessage(err, '挖掘习惯失败');
+      set({ miningHabits: false, error: message });
       throw new Error(message);
     }
   },

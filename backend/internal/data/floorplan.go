@@ -27,16 +27,26 @@ func (s *Store) GetFloorplan(ctx context.Context) (*model.FloorplanDTO, error) {
 	return dto, nil
 }
 
+var ErrFloorplanConflict = errors.New("floorplan version conflict")
+
 func (s *Store) SaveFloorplan(ctx context.Context, dto model.FloorplanDTO) (*model.FloorplanDTO, error) {
+	s.floorplanMu.Lock()
+	defer s.floorplanMu.Unlock()
+
 	var saved *model.FloorplanDTO
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		q := query.Use(tx)
-		current, err := q.FloorplanRecord.WithContext(ctx).Where(q.FloorplanRecord.ID.Eq(1)).First()
-		nextVersion := 1
+		current, err := q.FloorplanRecord.WithContext(ctx).
+			Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where(q.FloorplanRecord.ID.Eq(1)).First()
+		currentVersion := 0
 		if err == nil {
-			nextVersion = current.FloorplanVersion + 1
+			currentVersion = current.FloorplanVersion
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
+		}
+		if dto.FloorplanVersion != currentVersion {
+			return ErrFloorplanConflict
 		}
 		if dto.SchemaVersion <= 0 {
 			dto.SchemaVersion = 1
@@ -44,7 +54,7 @@ func (s *Store) SaveFloorplan(ctx context.Context, dto model.FloorplanDTO) (*mod
 		if dto.Unit == "" {
 			dto.Unit = "m"
 		}
-		dto.FloorplanVersion = nextVersion
+		dto.FloorplanVersion = currentVersion + 1
 		nowTime := time.Now().UTC()
 		dto.UpdatedAt = nowTime.Format(time.RFC3339Nano)
 		row := &model.FloorplanRecord{
@@ -63,6 +73,9 @@ func (s *Store) SaveFloorplan(ctx context.Context, dto model.FloorplanDTO) (*mod
 // MutateFloorplan is the single write path for rooms and furniture. It reads
 // the JSONB document, applies the callback and writes it back in one transaction.
 func (s *Store) MutateFloorplan(ctx context.Context, mutate func(*model.FloorplanDTO) error, createDevices ...model.DeviceDTO) (*model.FloorplanDTO, error) {
+	s.floorplanMu.Lock()
+	defer s.floorplanMu.Unlock()
+
 	var saved *model.FloorplanDTO
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row := &model.FloorplanRecord{}

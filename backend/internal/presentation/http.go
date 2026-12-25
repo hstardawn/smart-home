@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,18 +81,7 @@ func clientCanReceive(user model.UserDTO, meta eventMeta) bool {
 }
 
 func roomAllowed(user model.UserDTO, roomID string) bool {
-	if user.Role != auth.RoleGuest {
-		return true
-	}
-	if len(user.AllowedRooms) == 0 {
-		return roomID == "room-living"
-	}
-	for _, allowed := range user.AllowedRooms {
-		if allowed == roomID {
-			return true
-		}
-	}
-	return false
+	return auth.CanAccessRoom(user, roomID)
 }
 
 func filterSnapshotForUser(snapshot *model.DeviceSnapshot, user model.UserDTO) *model.DeviceSnapshot {
@@ -199,7 +189,7 @@ type AuditFunc func(context.Context, model.OperationLogRecord) error
 func NewRouter(svc *control.Service, hub *Hub, authService *auth.Service) *gin.Engine {
 	gin.SetMode(gin.ReleaseMode)
 	r := gin.New()
-	r.Use(gin.Recovery(), auditMiddleware(svc), cors())
+	r.Use(gin.Recovery(), requestIDMiddleware(), securityHeadersMiddleware(), auditMiddleware(svc), cors())
 
 	r.GET("/healthz", func(c *gin.Context) { c.JSON(http.StatusOK, gin.H{"status": "ok"}) })
 	r.POST("/api/auth/login", loginHandler(authService))
@@ -212,6 +202,8 @@ func NewRouter(svc *control.Service, hub *Hub, authService *auth.Service) *gin.E
 	api := r.Group("/api")
 	api.Use(authService.RequireAuth())
 	api.GET("/auth/me", meHandler())
+	api.GET("/dashboard/summary", dashboardSummaryHandler(svc))
+	api.GET("/activity", activityHandler(svc))
 	registerFloorplanRoutes(api, svc)
 	registerDeviceRoutes(api, svc, authService)
 	registerSceneRoutes(api, svc, authService)
@@ -226,6 +218,10 @@ func registerFloorplanRoutes(api *gin.RouterGroup, svc *control.Service) {
 	admin := auth.RequireRoles(auth.RoleAdmin)
 	api.GET("/floorplan", func(c *gin.Context) {
 		result, err := svc.GetFloorplan(c.Request.Context())
+		if err == nil {
+			user, _ := auth.UserFromContext(c.Request.Context())
+			result = filterFloorplanForUser(result, user)
+		}
 		respond(c, result, err)
 	})
 	api.PUT("/floorplan", admin, func(c *gin.Context) {
@@ -240,6 +236,10 @@ func registerFloorplanRoutes(api *gin.RouterGroup, svc *control.Service) {
 
 	api.GET("/rooms", func(c *gin.Context) {
 		result, err := svc.ListRooms(c.Request.Context())
+		if err == nil {
+			user, _ := auth.UserFromContext(c.Request.Context())
+			result = filterRoomsForUser(result, user)
+		}
 		respond(c, result, err)
 	})
 	api.POST("/rooms", admin, func(c *gin.Context) {
@@ -282,6 +282,10 @@ func registerFloorplanRoutes(api *gin.RouterGroup, svc *control.Service) {
 			keyword = c.Query("q")
 		}
 		result, err := svc.ListFurniture(c.Request.Context(), roomID, c.Query("category"), keyword)
+		if err == nil {
+			user, _ := auth.UserFromContext(c.Request.Context())
+			result = filterFurnitureForUser(result, user)
+		}
 		respond(c, result, err)
 	})
 	api.POST("/furniture", admin, func(c *gin.Context) {
@@ -314,7 +318,7 @@ func registerFloorplanRoutes(api *gin.RouterGroup, svc *control.Service) {
 		c.JSON(http.StatusOK, gin.H{"deleted": true})
 	})
 	api.POST("/furniture/import", admin, importFurnitureHandler(svc))
-	api.GET("/furniture/export", exportFurnitureHandler(svc))
+	api.GET("/furniture/export", auth.RequireRoles(auth.RoleAdmin, auth.RoleMember), exportFurnitureHandler(svc))
 
 	api.GET("/furniture-types", func(c *gin.Context) {
 		result, err := svc.ListDeviceTypes(c.Request.Context())
@@ -444,6 +448,11 @@ func historyHandler(svc *control.Service) gin.HandlerFunc {
 
 func loginHandler(authService *auth.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		ip := requestClientIP(c)
+		if loginLimiter.blocked(ip) {
+			loginRateLimitResponse(c, loginLimiter.retryAfter())
+			return
+		}
 		var req model.LoginRequest
 		if err := c.ShouldBindJSON(&req); err != nil {
 			bad(c, err)
@@ -452,12 +461,14 @@ func loginHandler(authService *auth.Service) gin.HandlerFunc {
 		result, err := authService.Login(c.Request.Context(), req.Username, req.Password)
 		if err != nil {
 			if errors.Is(err, auth.ErrInvalidCredentials) {
+				loginLimiter.fail(ip)
 				c.JSON(http.StatusUnauthorized, gin.H{"error": err.Error()})
 				return
 			}
 			respondError(c, err)
 			return
 		}
+		loginLimiter.succeed(ip)
 		c.JSON(http.StatusOK, result)
 	}
 }
@@ -474,10 +485,24 @@ func meHandler() gin.HandlerFunc {
 }
 
 func cors() gin.HandlerFunc {
+	allowed := make(map[string]struct{})
+	for _, origin := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		origin = strings.TrimSpace(origin)
+		if origin != "" && origin != "*" {
+			allowed[origin] = struct{}{}
+		}
+	}
 	return func(c *gin.Context) {
-		c.Header("Access-Control-Allow-Origin", "*")
-		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization")
-		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+		origin := c.GetHeader("Origin")
+		if origin != "" {
+			c.Header("Vary", "Origin")
+			if _, ok := allowed[origin]; ok {
+				c.Header("Access-Control-Allow-Origin", origin)
+				c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Request-ID")
+				c.Header("Access-Control-Expose-Headers", "X-Request-ID")
+				c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			}
+		}
 		if c.Request.Method == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return
@@ -488,6 +513,10 @@ func cors() gin.HandlerFunc {
 
 func auditMiddleware(svc *control.Service) gin.HandlerFunc {
 	return func(c *gin.Context) {
+		if c.Request.URL.Path == "/api/auth/login" {
+			c.Next()
+			return
+		}
 		var rawBody []byte
 		if strings.Contains(c.GetHeader("Content-Type"), "application/json") && c.Request.Body != nil {
 			rawBody, _ = io.ReadAll(c.Request.Body)

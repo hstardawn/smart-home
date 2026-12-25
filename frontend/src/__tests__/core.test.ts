@@ -10,6 +10,7 @@ import { useDeviceStore } from '../stores/useDeviceStore';
 import { useFloorplanStore } from '../stores/useFloorplanStore';
 import { useThemeStore } from '../stores/useThemeStore';
 import { sanitizeFloorplanPayload, type DeviceDTO } from '../types/schema';
+import { shouldShowDemoAccounts } from '../components/auth/demoMode';
 
 describe('Floorplan Spatial Editing: Wall Deletion, Undo/Redo & Drag Transactions', () => {
   it('supports adding, selecting, updating, and deleting walls with full Undo/Redo', () => {
@@ -297,5 +298,13 @@ describe('Device Store WS stateVersion & Snapshot Buffer Replay', () => {
     });
     expect(liveRes).toBe('dropped_stale');
     expect(useDeviceStore.getState().devicesById['dev-light-1'].state.brightness).toBe(95);
+  });
+});
+
+describe('Login demo affordance', () => {
+  it('only shows demo credentials when explicitly requested', () => {
+    expect(shouldShowDemoAccounts('')).toBe(false);
+    expect(shouldShowDemoAccounts('?debug=1')).toBe(false);
+    expect(shouldShowDemoAccounts('?demo=1')).toBe(true);
   });
 });

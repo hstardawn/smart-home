@@ -13,7 +13,8 @@ import (
 
 func registerSceneRoutes(api *gin.RouterGroup, svc *control.Service, _ *auth.Service) {
 	admin := auth.RequireRoles(auth.RoleAdmin)
-	api.GET("/scenes", func(c *gin.Context) {
+	staff := auth.RequireRoles(auth.RoleAdmin, auth.RoleMember)
+	api.GET("/scenes", staff, func(c *gin.Context) {
 		result, err := svc.ListScenes(c.Request.Context())
 		respond(c, result, err)
 	})
@@ -62,9 +63,9 @@ func registerSceneRoutes(api *gin.RouterGroup, svc *control.Service, _ *auth.Ser
 		}
 		c.JSON(http.StatusOK, result)
 	}
-	api.POST("/scenes/:id/trigger", trigger)
-	api.POST("/scenes/:id/activate", trigger)
-	api.GET("/scene-executions/:id", func(c *gin.Context) {
+	api.POST("/scenes/:id/trigger", staff, trigger)
+	api.POST("/scenes/:id/activate", staff, trigger)
+	api.GET("/scene-executions/:id", staff, func(c *gin.Context) {
 		id, ok := parseUint(c, "id")
 		if !ok {
 			return

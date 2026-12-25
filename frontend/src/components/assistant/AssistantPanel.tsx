@@ -3,6 +3,7 @@ import { ArrowUp, Loader2, ShieldAlert, Sparkles } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useHomeManagementStore } from '../../stores/useHomeManagementStore';
+import { useThemeStore } from '../../stores/useThemeStore';
 import type {
   HabitSuggestionCard,
   HighRiskConfirmationPayload,
@@ -25,8 +26,8 @@ function readSessionId(username: string): string {
 
 export const AssistantPanel: React.FC = () => {
   const user = useAuthStore((state) => state.user);
+  const controlsFrozen = useThemeStore((state) => state.workspaceMode === 'edit_floorplan');
   const sessionId = useMemo(() => readSessionId(user?.username ?? 'guest'), [user?.username]);
-  const loadAutomations = useHomeManagementStore((state) => state.loadAutomations);
 
   const [inputText, setInputText] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -63,6 +64,16 @@ export const AssistantPanel: React.FC = () => {
   const runNlCommand = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (controlsFrozen) {
+      setNlResult({
+        requestId: `edit-frozen-${Date.now()}`,
+        sessionId,
+        status: 'rejected',
+        summary: '编辑模式中，退出后控制',
+        explanation: '请切回「查看与控制」后再使用自然语言控制设备。',
+      });
+      return;
+    }
     setSubmitting(true);
     setSuggestionError(null);
     try {
@@ -88,11 +99,16 @@ export const AssistantPanel: React.FC = () => {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (controlsFrozen) {
+      setSuggestionNotice('编辑模式中，退出后控制');
+      return;
+    }
     void runNlCommand(inputText);
   };
 
   const handleConfirmHighRisk = async () => {
     if (!pendingConfirm) return;
+    if (controlsFrozen) return;
     setConfirmBusy(true);
     try {
       const resp = await apiClient.confirmHighRiskAction(pendingConfirm.confirmationToken, sessionId);
@@ -117,9 +133,8 @@ export const AssistantPanel: React.FC = () => {
     setSuggestionActionBusy(true);
     setSuggestionError(null);
     try {
-      await apiClient.actOnButlerSuggestion(card.id, action, sessionId);
+      await useHomeManagementStore.getState().actOnSuggestion(card.id, action, sessionId);
       await refreshSuggestions();
-      if (action === 'accept') await loadAutomations();
       setSuggestionNotice(action === 'accept' ? `已采纳「${card.title}」，自动化规则已刷新` : '已忽略该条建议');
       window.setTimeout(() => setSuggestionNotice(null), 3200);
     } catch (err) {
@@ -133,7 +148,7 @@ export const AssistantPanel: React.FC = () => {
     setMining(true);
     setSuggestionError(null);
     try {
-      const result = await apiClient.mineHabits(sessionId);
+      const result = await useHomeManagementStore.getState().mineHabits(sessionId);
       setSuggestions(result.suggestions);
       setSuggestionNotice(result.message ?? `习惯挖掘完成，共 ${result.suggestions.length} 条建议`);
       window.setTimeout(() => setSuggestionNotice(null), 3600);
@@ -149,20 +164,26 @@ export const AssistantPanel: React.FC = () => {
 
   return (
     <section className="surface-card butler-shell-card" aria-label="智能管家与自然语言控制">
+      {controlsFrozen && (
+        <div className="io-feedback v2-edit-freeze-notice" role="status">
+          编辑模式中，退出后控制
+        </div>
+      )}
       <form className="nl-bar" onSubmit={handleSubmit}>
         <input
           type="text"
           placeholder="把客厅空调调到 26 度..."
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
-          disabled={submitting}
+          disabled={submitting || controlsFrozen}
+          title={controlsFrozen ? '编辑模式中，退出后控制' : undefined}
           aria-label="自然语言家居控制指令"
         />
         <button
           type="submit"
           className="nl-send-btn"
-          disabled={submitting || !inputText.trim()}
-          title="发送指令"
+          disabled={submitting || controlsFrozen || !inputText.trim()}
+          title={controlsFrozen ? '编辑模式中，退出后控制' : '发送指令'}
           aria-label="发送指令"
         >
           {submitting ? <Loader2 size={15} className="spin" /> : <ArrowUp size={15} />}
@@ -181,6 +202,7 @@ export const AssistantPanel: React.FC = () => {
                   type="button"
                   className="nl-disambig-chip"
                   title={opt.description}
+                  disabled={controlsFrozen}
                   onClick={() => void runNlCommand(opt.commandText)}
                 >
                   {opt.label}
@@ -283,7 +305,8 @@ export const AssistantPanel: React.FC = () => {
               <button
                 type="button"
                 className="btn-danger-pill"
-                disabled={confirmBusy}
+                disabled={confirmBusy || controlsFrozen}
+                title={controlsFrozen ? '编辑模式中，退出后控制' : undefined}
                 onClick={() => void handleConfirmHighRisk()}
               >
                 {confirmBusy ? '确认中...' : '确认执行'}

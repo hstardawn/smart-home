@@ -227,6 +227,51 @@ export interface DeviceHistoryResponse {
   points: HistoryPoint[];
 }
 
+/* ==================== Product Dashboard & Activity ==================== */
+
+export interface DashboardRoomSummary {
+  roomId: string;
+  name?: string;
+  temperature?: number;
+  humidity?: number;
+  illuminance?: number;
+  occupancy?: boolean;
+  sensorOnline?: boolean;
+  deviceCount?: number;
+  onlineDeviceCount?: number;
+  activeDeviceCount?: number;
+  alarmCount?: number;
+  alarms?: string[];
+  updatedAt?: string;
+}
+
+export interface DashboardSummary {
+  generatedAt?: string;
+  averageTemperature?: number;
+  averageHumidity?: number;
+  totalDevices?: number;
+  onlineDevices?: number;
+  activeDevices?: number;
+  offlineDevices?: number;
+  offlineAlerts?: number;
+  rooms: DashboardRoomSummary[];
+  source?: string;
+}
+
+export type ActivityType = 'device' | 'scene' | 'environment' | 'automation' | 'alert' | 'system';
+
+export interface ActivityItem {
+  id: string;
+  type: ActivityType;
+  title: string;
+  description?: string;
+  timestamp: string;
+  roomId?: string;
+  deviceId?: string;
+  sceneId?: string;
+  status?: string;
+}
+
 /* ==================== Environment, Configs, Scenes & Automations ==================== */
 
 export const EnvironmentReadingSchema = z.object({
@@ -245,6 +290,21 @@ export const EnvironmentReadingInputSchema = EnvironmentReadingSchema.omit({
   updatedAt: true,
 });
 export type EnvironmentReadingInput = z.infer<typeof EnvironmentReadingInputSchema>;
+
+export const EnvironmentSimulationSchema = z.object({
+  enabled: z.boolean(),
+  intervalSeconds: z.number().int().min(5).max(300),
+  status: z.string().min(1),
+  lastUpdatedAt: z.string().optional(),
+  lastPolicyExplanation: z.string().optional(),
+}).passthrough();
+export type EnvironmentSimulation = z.infer<typeof EnvironmentSimulationSchema>;
+
+export const EnvironmentSimulationInputSchema = EnvironmentSimulationSchema.pick({
+  enabled: true,
+  intervalSeconds: true,
+});
+export type EnvironmentSimulationInput = z.infer<typeof EnvironmentSimulationInputSchema>;
 
 export const EnvironmentEvaluationItemSchema = z.object({
   id: z.string().optional(),
@@ -604,6 +664,43 @@ export function normalizeEnvironmentReading(raw: unknown): EnvironmentReading {
   });
 }
 
+export function normalizeEnvironmentSimulation(raw: unknown): EnvironmentSimulation {
+  const envelope = asRecord(raw);
+  const nested = asRecord(envelope.simulation ?? envelope.config ?? envelope.item ?? envelope.data);
+  const item = Object.keys(nested).length > 0 && envelope.enabled === undefined && envelope.intervalSeconds === undefined
+    ? nested
+    : envelope;
+  const enabledRaw = item.enabled ?? item.active ?? item.running;
+  const enabled = typeof enabledRaw === 'string'
+    ? !['false', '0', 'off', 'disabled', 'stopped'].includes(enabledRaw.trim().toLowerCase())
+    : enabledRaw === undefined
+      ? false
+      : Boolean(enabledRaw);
+  const intervalRaw = item.intervalSeconds ?? item.interval_seconds ?? item.interval ?? item.seconds;
+  const intervalSeconds = Math.min(300, Math.max(5, Math.round(asNumber(intervalRaw, 30))));
+  const statusRaw = item.status ?? item.state;
+  const status = typeof statusRaw === 'string' && statusRaw.trim()
+    ? statusRaw.trim().toLowerCase()
+    : enabled
+      ? 'running'
+      : 'stopped';
+  const lastUpdatedRaw =
+    item.lastUpdatedAt ?? item.last_updated_at ?? item.lastRunAt ?? item.last_run_at ?? item.updatedAt ?? item.updated_at;
+  const explanationRaw =
+    item.lastPolicyExplanation ?? item.last_policy_explanation ?? item.lastExplanation ?? item.last_explanation ??
+    item.policyExplanation ?? item.explanation ?? item.lastDecision ?? item.last_decision;
+  return EnvironmentSimulationSchema.parse({
+    ...item,
+    enabled,
+    intervalSeconds,
+    status,
+    lastUpdatedAt: typeof lastUpdatedRaw === 'string' ? lastUpdatedRaw : undefined,
+    lastPolicyExplanation: typeof explanationRaw === 'string' && explanationRaw.trim()
+      ? explanationRaw.trim()
+      : undefined,
+  });
+}
+
 export function normalizeEnvironmentEvaluation(raw: unknown): EnvironmentEvaluation {
   const item = asRecord(raw);
   const triggeredRaw = Array.isArray(item.triggered)
@@ -731,4 +828,215 @@ export function normalizeHabitSuggestion(raw: unknown): HabitSuggestionCard {
     createdAt: String(item.createdAt ?? item.created_at ?? new Date().toISOString()),
     ruleId: item.ruleId === undefined ? undefined : String(item.ruleId),
   };
+}
+
+function optionalFiniteNumber(value: unknown): number | undefined {
+  const n = typeof value === 'string' && value.trim() ? Number(value) : value;
+  return typeof n === 'number' && Number.isFinite(n) ? n : undefined;
+}
+
+function optionalBoolean(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (value === 'true' || value === 1) return true;
+  if (value === 'false' || value === 0) return false;
+  return undefined;
+}
+
+function normalizeDashboardRoom(raw: unknown, roomAlerts?: string[]): DashboardRoomSummary | null {
+  const record = asRecord(raw);
+  const roomId = String(record.roomId ?? record.room_id ?? record.id ?? '').trim();
+  if (!roomId) return null;
+  const rawAlarms = Array.isArray(record.alarms)
+    ? record.alarms
+    : Array.isArray(record.alerts)
+      ? record.alerts
+      : [];
+  const alarms = rawAlarms
+    .map((item) => {
+      if (typeof item === 'string') return item.trim();
+      const alarm = asRecord(item);
+      return String(alarm.message ?? alarm.reason ?? alarm.title ?? '').trim();
+    })
+    .filter(Boolean);
+  const name = record.name ?? record.roomName ?? record.room_name;
+  const updatedAt = record.updatedAt ?? record.updated_at;
+  const alarmCountRaw = record.alarmCount
+    ?? record.alarm_count
+    ?? record.alertsCount
+    ?? record.alertCount
+    ?? record.alert_count;
+  const activeDevicesRaw = record.activeDevices ?? record.active_devices;
+  const activeDeviceCount = optionalFiniteNumber(record.activeDeviceCount ?? record.active_device_count)
+    ?? (Array.isArray(activeDevicesRaw) ? activeDevicesRaw.length : undefined)
+    ?? optionalFiniteNumber(record.activeCount ?? record.active_count);
+  return {
+    roomId,
+    name: typeof name === 'string' && name.trim() ? name.trim() : undefined,
+    temperature: optionalFiniteNumber(record.temperature ?? record.temp),
+    humidity: optionalFiniteNumber(record.humidity),
+    illuminance: optionalFiniteNumber(record.illuminance ?? record.light ?? record.lux),
+    occupancy: optionalBoolean(record.occupancy ?? record.occupied ?? record.occupancyDetected ?? record.presence),
+    sensorOnline: optionalBoolean(record.sensorOnline ?? record.sensor_online ?? record.online),
+    deviceCount: optionalFiniteNumber(record.deviceCount ?? record.device_count),
+    onlineDeviceCount: optionalFiniteNumber(
+      record.onlineDeviceCount ?? record.online_device_count ?? record.onlineCount ?? record.online_count
+    ),
+    activeDeviceCount,
+    alarmCount: optionalFiniteNumber(alarmCountRaw) ?? (alarms.length > 0 ? alarms.length : roomAlerts?.length),
+    alarms: alarms.length > 0 ? alarms : roomAlerts && roomAlerts.length > 0 ? roomAlerts : undefined,
+    updatedAt: typeof updatedAt === 'string' ? updatedAt : undefined,
+  };
+}
+
+export function normalizeDashboardSummary(raw: unknown): DashboardSummary {
+  const envelope = asRecord(raw);
+  const data = asRecord(envelope.data ?? envelope.summary);
+  const source = Object.keys(data).length > 0 ? { ...envelope, ...data } : envelope;
+  const environment = asRecord(source.environment);
+  const home = asRecord(source.home);
+  const kpis = asRecord(source.kpis ?? source.deviceStats);
+  const rawAlerts = collectArray(source, ['alerts']);
+  const roomAlertMap = new Map<string, string[]>();
+  for (const rawAlert of rawAlerts) {
+    const alert = asRecord(rawAlert);
+    const roomId = String(alert.roomId ?? alert.room_id ?? '').trim();
+    if (!roomId) continue;
+    const label = String(alert.title ?? alert.detail ?? alert.message ?? alert.reason ?? '').trim();
+    if (!label) continue;
+    const existing = roomAlertMap.get(roomId) ?? [];
+    existing.push(label);
+    roomAlertMap.set(roomId, existing);
+  }
+  const roomsRaw = Array.isArray(source.rooms)
+    ? source.rooms
+    : Array.isArray(source.roomSummaries)
+      ? source.roomSummaries
+      : Array.isArray(source.roomCards)
+        ? source.roomCards
+        : [];
+  const rooms = roomsRaw
+    .map((room) => {
+      const roomId = String(asRecord(room).roomId ?? asRecord(room).room_id ?? asRecord(room).id ?? '').trim();
+      return normalizeDashboardRoom(room, roomAlertMap.get(roomId));
+    })
+    .filter((room): room is DashboardRoomSummary => room !== null);
+  const generatedAt = source.generatedAt ?? source.generated_at;
+  const sourceLabel = source.source;
+  const parsedOnlineDevices = optionalFiniteNumber(
+    source.onlineDevices
+      ?? source.online_devices
+      ?? home.onlineCount
+      ?? home.online_count
+      ?? kpis.onlineDevices
+      ?? kpis.online
+  );
+  const parsedOfflineDevices = optionalFiniteNumber(
+    source.offlineDevices ?? source.offline_devices ?? home.offlineCount ?? home.offline_count ?? kpis.offlineDevices ?? kpis.offline
+  );
+  const offlineAlertCount = rawAlerts.filter((rawAlert) => {
+    const alert = asRecord(rawAlert);
+    const text = `${String(alert.id ?? '')} ${String(alert.title ?? '')} ${String(alert.detail ?? '')}`;
+    return /offline|离线|sensor[_ -]?offline|传感器/i.test(text);
+  }).length;
+  const derivedOfflineAlerts = parsedOfflineDevices !== undefined
+    ? Math.max(parsedOfflineDevices, offlineAlertCount)
+    : rawAlerts.length > 0
+      ? offlineAlertCount
+      : undefined;
+  return {
+    generatedAt: typeof generatedAt === 'string' ? generatedAt : undefined,
+    averageTemperature: optionalFiniteNumber(
+      source.averageTemperature
+        ?? source.avgTemperature
+        ?? source.avgTemp
+        ?? home.temperatureAvg
+        ?? home.temperature_avg
+        ?? environment.averageTemperature
+    ),
+    averageHumidity: optionalFiniteNumber(
+      source.averageHumidity
+        ?? source.avgHumidity
+        ?? home.humidityAvg
+        ?? home.humidity_avg
+        ?? environment.averageHumidity
+    ),
+    totalDevices: optionalFiniteNumber(
+      source.totalDevices ?? source.total_devices ?? home.deviceCount ?? home.device_count ?? kpis.totalDevices ?? kpis.total
+    ),
+    onlineDevices: parsedOnlineDevices,
+    activeDevices: optionalFiniteNumber(
+      source.activeDevices
+        ?? source.active_devices
+        ?? home.activeDeviceCount
+        ?? home.active_device_count
+        ?? kpis.activeDevices
+        ?? kpis.active
+    ),
+    offlineDevices: parsedOfflineDevices,
+    offlineAlerts: optionalFiniteNumber(
+      source.offlineAlerts
+        ?? source.offline_alerts
+        ?? derivedOfflineAlerts
+        ?? kpis.offlineAlerts
+    ),
+    rooms,
+    source: typeof sourceLabel === 'string' ? sourceLabel : undefined,
+  };
+}
+
+const activityTypes = new Set<ActivityType>(['device', 'scene', 'environment', 'automation', 'alert', 'system']);
+
+function collectArray(raw: unknown, keys: string[]): unknown[] {
+  if (Array.isArray(raw)) return raw;
+  const record = asRecord(raw);
+  for (const key of keys) {
+    if (Array.isArray(record[key])) return record[key] as unknown[];
+  }
+  return [];
+}
+
+function normalizeActivityType(value: unknown): ActivityType {
+  const raw = String(value ?? '').toLowerCase();
+  if (raw.includes('scene') || raw.includes('场景')) return 'scene';
+  if (raw.includes('env') || raw.includes('climate') || raw.includes('环境')) return 'environment';
+  if (raw.includes('auto') || raw.includes('habit') || raw.includes('自动化')) return 'automation';
+  if (raw.includes('alert') || raw.includes('alarm') || raw.includes('告警')) return 'alert';
+  if (raw.includes('device') || raw.includes('operation') || raw.includes('设备')) return 'device';
+  return activityTypes.has(raw as ActivityType) ? (raw as ActivityType) : 'system';
+}
+
+export function normalizeActivityList(raw: unknown): ActivityItem[] {
+  const list = collectArray(raw, ['activities', 'items', 'events', 'timeline', 'data']);
+  return list
+    .map((entry, index): ActivityItem | null => {
+      const envelope = asRecord(entry);
+      const nested = asRecord(envelope.item ?? envelope.event ?? envelope.data);
+      const item = Object.keys(nested).length > 0 ? { ...envelope, ...nested } : envelope;
+      const timestampRaw = item.timestamp ?? item.createdAt ?? item.created_at ?? item.time ?? item.updatedAt;
+      const timestamp = typeof timestampRaw === 'string' ? timestampRaw : '';
+      if (!timestamp || Number.isNaN(new Date(timestamp).getTime())) return null;
+      const type = normalizeActivityType(item.type ?? item.kind ?? item.category ?? item.eventType);
+      const descriptionRaw = item.description ?? item.detail ?? item.message;
+      const description = typeof descriptionRaw === 'string' && descriptionRaw.trim() ? descriptionRaw.trim() : undefined;
+      const rawTitle = item.title ?? item.name ?? item.summary ?? item.label;
+      const title = typeof rawTitle === 'string' && rawTitle.trim()
+        ? rawTitle.trim()
+        : description ?? `${type} 活动`;
+      const roomId = item.roomId ?? item.room_id;
+      const deviceId = item.deviceId ?? item.device_id;
+      const sceneId = item.sceneId ?? item.scene_id;
+      const status = item.status;
+      return {
+        id: String(item.id ?? `${type}-${timestamp}-${index}`),
+        type,
+        title,
+        description: description && description !== title ? description : undefined,
+        timestamp,
+        roomId: typeof roomId === 'string' ? roomId : undefined,
+        deviceId: typeof deviceId === 'string' ? deviceId : undefined,
+        sceneId: typeof sceneId === 'string' ? sceneId : undefined,
+        status: typeof status === 'string' ? status : undefined,
+      };
+    })
+    .filter((item): item is ActivityItem => item !== null);
 }

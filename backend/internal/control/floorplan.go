@@ -8,10 +8,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/hstardawn/smart-home/backend/internal/data"
 	"github.com/hstardawn/smart-home/backend/internal/model"
 )
 
@@ -20,12 +22,25 @@ func (s *Service) GetFloorplan(ctx context.Context) (*model.FloorplanDTO, error)
 	return dto, normalize(err)
 }
 
+const (
+	supportedFloorplanSchemaVersion = 1
+	// maxFloorplanCoordinate is deliberately larger than the demo envelope so
+	// legitimate room extensions (such as a 5-7m balcony) remain valid while
+	// absurd/overflowing coordinates are still rejected.
+	maxFloorplanCoordinate = 100.0
+)
+
+type wallDTO struct {
+	ID        string    `json:"id"`
+	Start     []float64 `json:"start"`
+	End       []float64 `json:"end"`
+	Height    float64   `json:"height"`
+	Thickness float64   `json:"thickness"`
+}
+
 func (s *Service) SaveFloorplan(ctx context.Context, dto model.FloorplanDTO) (*model.FloorplanDTO, error) {
 	if dto.Unit == "" {
 		dto.Unit = "m"
-	}
-	if dto.SchemaVersion <= 0 || dto.Unit != "m" {
-		return nil, fmt.Errorf("%w: schemaVersion 必须为正数且 unit 必须为 m", ErrInvalid)
 	}
 	if dto.Rooms == nil {
 		dto.Rooms = []json.RawMessage{}
@@ -36,14 +51,13 @@ func (s *Service) SaveFloorplan(ctx context.Context, dto model.FloorplanDTO) (*m
 	if dto.Furniture == nil {
 		dto.Furniture = []json.RawMessage{}
 	}
-	for _, group := range [][]json.RawMessage{dto.Rooms, dto.Walls, dto.Furniture} {
-		for _, raw := range group {
-			if !json.Valid(raw) {
-				return nil, fmt.Errorf("%w: floorplan 包含无效 JSON", ErrInvalid)
-			}
-		}
+	if err := validateFloorplan(dto); err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrInvalid, err)
 	}
 	saved, err := s.store.SaveFloorplan(ctx, dto)
+	if errors.Is(err, data.ErrFloorplanConflict) {
+		return nil, fmt.Errorf("%w: 户型版本已更新，请刷新后重试", ErrConflict)
+	}
 	return saved, normalize(err)
 }
 
@@ -204,6 +218,13 @@ func (s *Service) CreateFurniture(ctx context.Context, item model.FurnitureDTO) 
 			}
 		}
 		items = append(items, item)
+		rooms, err := roomsByID(dto.Rooms)
+		if err != nil {
+			return err
+		}
+		if err := validateFurnitureLayout(rooms, items); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
+		}
 		dto.Furniture, err = encodeAny(items)
 		created = &item
 		return err
@@ -249,6 +270,17 @@ func (s *Service) UpdateFurniture(ctx context.Context, id string, item model.Fur
 		}
 		if !found {
 			return fmt.Errorf("%w: 家具 %s 不存在", ErrNotFound, id)
+		}
+		items, err := decodeFurniture(dto.Furniture)
+		if err != nil {
+			return err
+		}
+		rooms, err := roomsByID(dto.Rooms)
+		if err != nil {
+			return err
+		}
+		if err := validateFurnitureLayout(rooms, items); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 		return nil
 	}, createDevices...)
@@ -364,6 +396,13 @@ func (s *Service) ImportFurniture(ctx context.Context, format string, data []byt
 				pos[item.ID] = len(existing)
 				existing = append(existing, item)
 			}
+		}
+		rooms, err := roomsByID(dto.Rooms)
+		if err != nil {
+			return err
+		}
+		if err := validateFurnitureLayout(rooms, existing); err != nil {
+			return fmt.Errorf("%w: %v", ErrInvalid, err)
 		}
 		dto.Furniture, err = encodeAny(existing)
 		return err
@@ -569,7 +608,13 @@ func validateRoom(room model.RoomDTO) error {
 	if strings.TrimSpace(room.ID) == "" || strings.TrimSpace(room.Name) == "" {
 		return errors.New("id 和 name 必填")
 	}
-	if room.Bounds.MinX >= room.Bounds.MaxX || room.Bounds.MinZ >= room.Bounds.MaxZ {
+	b := room.Bounds
+	for _, v := range []float64{b.MinX, b.MaxX, b.MinZ, b.MaxZ} {
+		if !finiteInFloorplanRange(v) {
+			return errors.New("room bounds 超出允许坐标范围")
+		}
+	}
+	if b.MinX >= b.MaxX || b.MinZ >= b.MaxZ {
 		return errors.New("bounds 的 min 必须小于 max")
 	}
 	return nil
@@ -582,16 +627,258 @@ func validateFurniture(item model.FurnitureDTO) error {
 	if len(item.Position) != 3 {
 		return errors.New("position 必须包含 3 个坐标")
 	}
-	if len(item.Dimensions) != 3 || item.Dimensions[0] <= 0 || item.Dimensions[1] <= 0 || item.Dimensions[2] <= 0 {
+	for _, v := range item.Position {
+		if !finiteInFloorplanRange(v) {
+			return errors.New("position 超出允许坐标范围")
+		}
+	}
+	if !isFinite(item.RotationY) {
+		return errors.New("rotationY 必须为有限数值")
+	}
+	if len(item.Dimensions) != 3 {
 		return errors.New("dimensions 必须为 3 个正数")
 	}
-	for _, v := range append(append([]float64{}, item.Position...), item.Dimensions...) {
-		if v != v {
-			return errors.New("坐标不能为 NaN")
+	for _, v := range item.Dimensions {
+		if !isFinite(v) || v <= 0 || v > maxFloorplanCoordinate {
+			return errors.New("dimensions 必须为 3 个正数")
 		}
 	}
 	if item.DeviceID != nil && strings.TrimSpace(*item.DeviceID) == "" {
 		item.DeviceID = nil
+	}
+	return nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
+}
+
+func finiteInFloorplanRange(v float64) bool {
+	return isFinite(v) && math.Abs(v) <= maxFloorplanCoordinate
+}
+
+func validateFloorplan(dto model.FloorplanDTO) error {
+	if dto.SchemaVersion != supportedFloorplanSchemaVersion {
+		return fmt.Errorf("schemaVersion 必须为 %d", supportedFloorplanSchemaVersion)
+	}
+	if dto.Unit != "m" {
+		return errors.New("unit 必须为 m")
+	}
+	for _, group := range [][]json.RawMessage{dto.Rooms, dto.Walls, dto.Furniture} {
+		for _, raw := range group {
+			if !json.Valid(raw) {
+				return errors.New("floorplan 包含无效 JSON")
+			}
+		}
+	}
+	rooms, err := decodeRooms(dto.Rooms)
+	if err != nil {
+		return fmt.Errorf("rooms 格式无效：%v", err)
+	}
+	roomIDs := make(map[string]bool, len(rooms))
+	roomByID := make(map[string]model.RoomDTO, len(rooms))
+	for _, room := range rooms {
+		if err := validateRoom(room); err != nil {
+			return fmt.Errorf("房间 %s 无效：%v", room.ID, err)
+		}
+		if roomIDs[room.ID] {
+			return fmt.Errorf("房间 id %s 重复", room.ID)
+		}
+		roomIDs[room.ID] = true
+		roomByID[room.ID] = room
+	}
+	walls, err := decodeWalls(dto.Walls)
+	if err != nil {
+		return fmt.Errorf("walls 格式无效：%v", err)
+	}
+	wallIDs := make(map[string]bool, len(walls))
+	for _, wall := range walls {
+		if err := validateWall(wall); err != nil {
+			return fmt.Errorf("墙体 %s 无效：%v", wall.ID, err)
+		}
+		if wallIDs[wall.ID] {
+			return fmt.Errorf("墙体 id %s 重复", wall.ID)
+		}
+		wallIDs[wall.ID] = true
+	}
+	if err := validateWallsWithinRooms(rooms, walls); err != nil {
+		return err
+	}
+	furniture, err := decodeFurniture(dto.Furniture)
+	if err != nil {
+		return fmt.Errorf("furniture 格式无效：%v", err)
+	}
+	furnitureIDs := make(map[string]bool, len(furniture))
+	for _, item := range furniture {
+		if err := validateFurniture(item); err != nil {
+			return fmt.Errorf("家具 %s 无效：%v", item.ID, err)
+		}
+		if furnitureIDs[item.ID] {
+			return fmt.Errorf("家具 id %s 重复", item.ID)
+		}
+		furnitureIDs[item.ID] = true
+		if !roomIDs[item.RoomID] {
+			return fmt.Errorf("家具 %s 引用了不存在的房间 %s", item.ID, item.RoomID)
+		}
+	}
+	if err := validateFurnitureLayout(roomByID, furniture); err != nil {
+		return err
+	}
+	return nil
+}
+
+type footprintPoint struct {
+	x float64
+	z float64
+}
+
+func validateFurnitureLayout(rooms map[string]model.RoomDTO, furniture []model.FurnitureDTO) error {
+	for _, item := range furniture {
+		room := rooms[item.RoomID]
+		const tolerance = 0.02
+		for _, corner := range furnitureFootprint(item) {
+			if corner.x < room.Bounds.MinX-tolerance || corner.x > room.Bounds.MaxX+tolerance ||
+				corner.z < room.Bounds.MinZ-tolerance || corner.z > room.Bounds.MaxZ+tolerance {
+				return fmt.Errorf("家具 %s 超出所属房间 %s 的边界", item.ID, room.Name)
+			}
+		}
+	}
+	for i := 0; i < len(furniture); i++ {
+		for j := i + 1; j < len(furniture); j++ {
+			a, b := furniture[i], furniture[j]
+			if math.Min(a.Position[1]+a.Dimensions[1], b.Position[1]+b.Dimensions[1])-math.Max(a.Position[1], b.Position[1]) <= 0.03 {
+				continue
+			}
+			if furnitureFootprintsOverlap(furnitureFootprint(a), furnitureFootprint(b)) {
+				return fmt.Errorf("家具 %s 与 %s 发生空间重叠", a.ID, b.ID)
+			}
+		}
+	}
+	return nil
+}
+
+func validateWallsWithinRooms(rooms []model.RoomDTO, walls []wallDTO) error {
+	if len(rooms) == 0 || len(walls) == 0 {
+		return nil
+	}
+	minX, maxX := rooms[0].Bounds.MinX, rooms[0].Bounds.MaxX
+	minZ, maxZ := rooms[0].Bounds.MinZ, rooms[0].Bounds.MaxZ
+	for _, room := range rooms[1:] {
+		minX = math.Min(minX, room.Bounds.MinX)
+		maxX = math.Max(maxX, room.Bounds.MaxX)
+		minZ = math.Min(minZ, room.Bounds.MinZ)
+		maxZ = math.Max(maxZ, room.Bounds.MaxZ)
+	}
+	const tolerance = 0.25
+	for _, wall := range walls {
+		for _, point := range [][]float64{wall.Start, wall.End} {
+			if point[0] < minX-tolerance || point[0] > maxX+tolerance ||
+				point[1] < minZ-tolerance || point[1] > maxZ+tolerance {
+				return fmt.Errorf("墙体 %s 超出房间整体范围", wall.ID)
+			}
+		}
+	}
+	return nil
+}
+
+func furnitureFootprint(item model.FurnitureDTO) [4]footprintPoint {
+	halfW := item.Dimensions[0] * 0.5
+	halfD := item.Dimensions[2] * 0.5
+	cosValue := math.Cos(item.RotationY)
+	sinValue := math.Sin(item.RotationY)
+	cx, cz := item.Position[0], item.Position[2]
+	local := [4][2]float64{{-halfW, -halfD}, {halfW, -halfD}, {halfW, halfD}, {-halfW, halfD}}
+	var out [4]footprintPoint
+	for i, point := range local {
+		out[i] = footprintPoint{
+			x: cx + point[0]*cosValue + point[1]*sinValue,
+			z: cz - point[0]*sinValue + point[1]*cosValue,
+		}
+	}
+	return out
+}
+
+func furnitureFootprintsOverlap(a, b [4]footprintPoint) bool {
+	const tolerance = 0.02
+	for _, polygon := range [][4]footprintPoint{a, b} {
+		for i := 0; i < len(polygon); i++ {
+			p1, p2 := polygon[i], polygon[(i+1)%len(polygon)]
+			edgeX, edgeZ := p2.x-p1.x, p2.z-p1.z
+			axisX, axisZ := -edgeZ, edgeX
+			length := math.Hypot(axisX, axisZ)
+			if length < 1e-9 {
+				continue
+			}
+			axisX, axisZ = axisX/length, axisZ/length
+			minA, maxA := projectFootprint(a, axisX, axisZ)
+			minB, maxB := projectFootprint(b, axisX, axisZ)
+			if maxA <= minB+tolerance || maxB <= minA+tolerance {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func projectFootprint(polygon [4]footprintPoint, axisX, axisZ float64) (float64, float64) {
+	minValue := polygon[0].x*axisX + polygon[0].z*axisZ
+	maxValue := minValue
+	for i := 1; i < len(polygon); i++ {
+		value := polygon[i].x*axisX + polygon[i].z*axisZ
+		if value < minValue {
+			minValue = value
+		}
+		if value > maxValue {
+			maxValue = value
+		}
+	}
+	return minValue, maxValue
+}
+
+func roomsByID(raw []json.RawMessage) (map[string]model.RoomDTO, error) {
+	rooms, err := decodeRooms(raw)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]model.RoomDTO, len(rooms))
+	for _, room := range rooms {
+		out[room.ID] = room
+	}
+	return out, nil
+}
+
+func decodeWalls(raw []json.RawMessage) ([]wallDTO, error) {
+	out := make([]wallDTO, 0, len(raw))
+	for _, item := range raw {
+		var wall wallDTO
+		if err := json.Unmarshal(item, &wall); err != nil {
+			return nil, err
+		}
+		out = append(out, wall)
+	}
+	return out, nil
+}
+
+func validateWall(wall wallDTO) error {
+	if strings.TrimSpace(wall.ID) == "" {
+		return errors.New("id 必填")
+	}
+	if len(wall.Start) != 2 || len(wall.End) != 2 {
+		return errors.New("start 和 end 必须为 2 维坐标")
+	}
+	for _, v := range append(append([]float64{}, wall.Start...), wall.End...) {
+		if !finiteInFloorplanRange(v) {
+			return errors.New("坐标超出允许范围")
+		}
+	}
+	if math.Abs(wall.Start[0]-wall.End[0]) < 1e-9 && math.Abs(wall.Start[1]-wall.End[1]) < 1e-9 {
+		return errors.New("起止点不能重合")
+	}
+	if !isFinite(wall.Height) || wall.Height <= 0 || wall.Height > maxFloorplanCoordinate {
+		return errors.New("height 必须为正数")
+	}
+	if !isFinite(wall.Thickness) || wall.Thickness <= 0 || wall.Thickness > maxFloorplanCoordinate {
+		return errors.New("thickness 必须为正数")
 	}
 	return nil
 }

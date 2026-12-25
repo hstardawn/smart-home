@@ -3,9 +3,13 @@ import {
   DeviceSnapshotResponseSchema,
   FurnitureItemSchema,
   normalizeAutomationRule,
+  normalizeActivityList,
+  normalizeDashboardSummary,
   normalizeDeviceType,
   normalizeEnvironmentEvaluation,
   normalizeEnvironmentReading,
+  normalizeEnvironmentSimulation,
+  EnvironmentSimulationInputSchema,
   normalizeHabitSuggestion,
   normalizeScene,
   normalizeStrategyConfig,
@@ -15,7 +19,9 @@ import {
   StrategyConfigSchema,
   type AuthLoginResponse,
   type AuthUser,
+  type ActivityItem,
   type AutomationRule,
+  type DashboardSummary,
   type DeviceCommandRequest,
   type DeviceCommandResponse,
   type DeviceDTO,
@@ -25,6 +31,8 @@ import {
   type EnvironmentEvaluation,
   type EnvironmentReading,
   type EnvironmentReadingInput,
+  type EnvironmentSimulation,
+  type EnvironmentSimulationInput,
   type FloorplanDTO,
   type FurnitureItem,
   type HabitMiningResponse,
@@ -96,15 +104,173 @@ function responseErrorText(text: string, status: number): string {
   return `请求失败（HTTP ${status}）`;
 }
 
+export function isNativeFetch(fetchImpl: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined): boolean {
+  if (typeof fetchImpl !== 'function') return false;
+  try {
+    return Function.prototype.toString.call(fetchImpl).includes('[native code]');
+  } catch {
+    return false;
+  }
+}
+
+function isSameOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined' || !window.location) return true;
+  try {
+    return new URL(url, window.location.href).origin === window.location.origin;
+  } catch {
+    return false;
+  }
+}
+
+function canUseXhrTransport(url: string): boolean {
+  return typeof XMLHttpRequest !== 'undefined' && isSameOriginUrl(url);
+}
+
+export function shouldUseXhrTransport(
+  url: string,
+  fetchImpl: typeof fetch | undefined = typeof fetch === 'function' ? fetch : undefined,
+  hasXhr: boolean = typeof XMLHttpRequest !== 'undefined'
+): boolean {
+  return hasXhr && isSameOriginUrl(url) && !isNativeFetch(fetchImpl);
+}
+
+function headersToRecord(headers?: HeadersInit): Record<string, string> {
+  const record: Record<string, string> = {};
+  if (!headers) return record;
+  if (headers instanceof Headers) {
+    headers.forEach((value, key) => {
+      record[key] = value;
+    });
+    return record;
+  }
+  if (Array.isArray(headers)) {
+    for (const [key, value] of headers) record[key] = value;
+    return record;
+  }
+  return { ...headers };
+}
+
+function parseXhrHeaders(raw: string): Headers {
+  const headers = new Headers();
+  raw
+    .trim()
+    .split(/[\r\n]+/)
+    .forEach((line) => {
+      const separator = line.indexOf(':');
+      if (separator <= 0) return;
+      headers.append(line.slice(0, separator).trim(), line.slice(separator + 1).trim());
+    });
+  return headers;
+}
+
+function createAbortError(): DOMException {
+  return new DOMException('The operation was aborted.', 'AbortError');
+}
+
+function xhrResponse(url: string, init: RequestInit, timeoutMs: number): Promise<Response> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let settled = false;
+    const signal = init.signal;
+
+    const cleanup = () => {
+      signal?.removeEventListener('abort', onAbort);
+    };
+    const finish = (callback: () => void) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      callback();
+    };
+    const onAbort = () => {
+      finish(() => {
+        xhr.abort();
+        reject(createAbortError());
+      });
+    };
+
+    if (signal?.aborted) {
+      reject(createAbortError());
+      return;
+    }
+
+    try {
+      xhr.open(init.method ?? 'GET', url, true);
+      xhr.responseType = 'text';
+      xhr.timeout = timeoutMs;
+      for (const [key, value] of Object.entries(headersToRecord(init.headers))) {
+        xhr.setRequestHeader(key, value);
+      }
+      xhr.onload = () => {
+        if (xhr.status === 0) {
+          finish(() => reject(new TypeError('Network request failed')));
+          return;
+        }
+        try {
+          const body = xhr.status === 204 || xhr.status === 205 ? null : xhr.responseText;
+          const response = new Response(body, {
+            status: xhr.status,
+            statusText: xhr.statusText,
+            headers: parseXhrHeaders(xhr.getAllResponseHeaders()),
+          });
+          finish(() => resolve(response));
+        } catch (err) {
+          finish(() => reject(err));
+        }
+      };
+      xhr.onerror = () => finish(() => reject(new TypeError('Network request failed')));
+      xhr.ontimeout = () => finish(() => reject(createAbortError()));
+      xhr.onabort = () => finish(() => reject(createAbortError()));
+      signal?.addEventListener('abort', onAbort, { once: true });
+
+      const body = init.body;
+      if (
+        typeof body === 'string' ||
+        body instanceof FormData ||
+        body instanceof URLSearchParams ||
+        body instanceof Blob
+      ) {
+        xhr.send(body);
+      } else {
+        xhr.send(null);
+      }
+    } catch (err) {
+      finish(() => reject(err));
+    }
+  });
+}
+
 async function fetchResponse(url: string, init: RequestInit | undefined, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
   const timer = globalThis.setTimeout(() => controller.abort(), timeoutMs);
+  const targetUrl = `${API_BASE}${url}`;
+  const requestInit: RequestInit = {
+    ...init,
+    headers: authHeaders(init?.headers),
+    signal: controller.signal,
+  };
   try {
-    const response = await fetch(`${API_BASE}${url}`, {
-      ...init,
-      headers: authHeaders(init?.headers),
-      signal: controller.signal,
-    });
+    let response: Response;
+    if (shouldUseXhrTransport(targetUrl)) {
+      response = await xhrResponse(targetUrl, requestInit, timeoutMs);
+    } else {
+      try {
+        response = await fetch(targetUrl, requestInit);
+      } catch (err) {
+        const method = (requestInit.method ?? 'GET').toUpperCase();
+        const safeToRetry = method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+        if (
+          (err instanceof DOMException && err.name === 'AbortError') ||
+          controller.signal.aborted ||
+          !canUseXhrTransport(targetUrl) ||
+          !safeToRetry
+        ) {
+          throw err;
+        }
+        // Only replay idempotent requests after a native fetch network failure.
+        response = await xhrResponse(targetUrl, requestInit, timeoutMs);
+      }
+    }
     if (!response.ok) {
       const text = await response.text().catch(() => response.statusText);
       const message = responseErrorText(text, response.status);
@@ -229,6 +395,21 @@ export const apiClient = {
   async getCurrentUser(): Promise<AuthUser> {
     if (USE_MOCK_BACKEND) return parseAuthUser(await mockBackendTransport.getMe(getAuthToken()));
     return parseAuthUser(await fetchJson<unknown>('/api/auth/me'));
+  },
+
+  async getDashboardSummary(): Promise<DashboardSummary> {
+    const raw = USE_MOCK_BACKEND
+      ? await mockBackendTransport.getDashboardSummary()
+      : await fetchJson<unknown>('/api/dashboard/summary');
+    return normalizeDashboardSummary(raw);
+  },
+
+  async listActivity(limit = 12): Promise<ActivityItem[]> {
+    const safeLimit = Math.max(1, Math.min(100, Math.floor(limit)));
+    const raw = USE_MOCK_BACKEND
+      ? await mockBackendTransport.listActivity(safeLimit)
+      : await fetchJson<unknown>(`/api/activity?limit=${safeLimit}`);
+    return normalizeActivityList(raw).slice(0, safeLimit);
   },
 
   async getFloorplan(): Promise<FloorplanDTO> {
@@ -513,6 +694,28 @@ export const apiClient = {
           body: JSON.stringify(payload ?? {}),
         });
     return normalizeEnvironmentEvaluation(raw);
+  },
+
+  async getEnvironmentSimulation(): Promise<EnvironmentSimulation> {
+    const raw = USE_MOCK_BACKEND
+      ? await mockBackendTransport.getEnvironmentSimulation()
+      : await fetchJson<unknown>('/api/env/simulation');
+    return normalizeEnvironmentSimulation(raw);
+  },
+
+  async updateEnvironmentSimulation(input: EnvironmentSimulationInput): Promise<EnvironmentSimulation> {
+    const intervalSeconds = Math.round(Number(input.intervalSeconds));
+    if (!Number.isFinite(intervalSeconds) || intervalSeconds < 5 || intervalSeconds > 300) {
+      throw new ApiError('环境模拟间隔必须在 5 到 300 秒之间', 400);
+    }
+    const clean = EnvironmentSimulationInputSchema.parse({ enabled: Boolean(input.enabled), intervalSeconds });
+    const raw = USE_MOCK_BACKEND
+      ? await mockBackendTransport.updateEnvironmentSimulation(clean)
+      : await fetchJson<unknown>('/api/env/simulation', {
+          method: 'PUT',
+          body: JSON.stringify(clean),
+        });
+    return normalizeEnvironmentSimulation(raw);
   },
 
   async getStrategyConfigs(): Promise<StrategyConfig> {

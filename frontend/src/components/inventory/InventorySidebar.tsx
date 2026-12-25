@@ -44,9 +44,9 @@ const KNOWN_CATEGORY_LABELS: Record<string, string> = {
   ac: '空调温控',
   sensor: '环境传感',
   lock: '智能门锁',
-  sofa: '客厅沙发',
+  sofa: '沙发座椅',
   table: '桌几书台',
-  bed: '卧室床具',
+  bed: '床具',
   cabinet: '储物柜体',
   appliance: '生活家电',
   humidifier: '加湿设备',
@@ -120,7 +120,9 @@ export const InventorySidebar: React.FC = () => {
   const rooms = useFloorplanStore((state) => state.rooms);
   const furniture = useFloorplanStore((state) => state.furniture);
   const selectedFurnitureId = useFloorplanStore((state) => state.selectedFurnitureId);
+  const selectedRoomId = useFloorplanStore((state) => state.selectedRoomId);
   const selectFurniture = useFloorplanStore((state) => state.selectFurniture);
+  const selectRoom = useFloorplanStore((state) => state.selectRoom);
   const deleteFurnitureRemote = useFloorplanStore((state) => state.deleteFurnitureRemote);
   const createFurnitureRemote = useFloorplanStore((state) => state.createFurnitureRemote);
   const updateFurnitureRemote = useFloorplanStore((state) => state.updateFurnitureRemote);
@@ -138,7 +140,7 @@ export const InventorySidebar: React.FC = () => {
   const typeLoading = useDeviceTypeStore((state) => state.loading);
   const typeError = useDeviceTypeStore((state) => state.error);
 
-  const [roomFilter, setRoomFilter] = useState<string>('all');
+  const roomFilter = selectedRoomId ?? 'all';
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [keyword, setKeyword] = useState<string>('');
   const [showAddForm, setShowAddForm] = useState<boolean>(false);
@@ -600,7 +602,7 @@ export const InventorySidebar: React.FC = () => {
       </div>
 
       <div className="room-tabs-row" role="tablist" aria-label="房间筛选">
-        <button type="button" role="tab" aria-selected={roomFilter === 'all'} className={`room-tab-btn ${roomFilter === 'all' ? 'active' : ''}`} onClick={() => setRoomFilter('all')}>全部</button>
+        <button type="button" role="tab" aria-selected={roomFilter === 'all'} className={`room-tab-btn ${roomFilter === 'all' ? 'active' : ''}`} onClick={() => selectRoom(null)}>全部</button>
         {visibleRooms.map((room) => (
           <button
             key={room.id}
@@ -608,7 +610,7 @@ export const InventorySidebar: React.FC = () => {
             role="tab"
             aria-selected={roomFilter === room.id}
             className={`room-tab-btn ${roomFilter === room.id ? 'active' : ''}`}
-            onClick={() => setRoomFilter(room.id)}
+            onClick={() => selectRoom(room.id)}
           >
             {room.name}
           </button>
@@ -627,7 +629,7 @@ export const InventorySidebar: React.FC = () => {
       <div className="device-rows">
         {filteredItems.map((item) => {
           const device = item.deviceId ? devicesById[item.deviceId] : undefined;
-          const roomName = item.category === 'lock' ? '玄关' : rooms.find((r) => r.id === item.roomId)?.name ?? '全屋';
+          const roomName = rooms.find((r) => r.id === item.roomId)?.name ?? '未归属房间';
           const isSelected = item.id === selectedFurnitureId;
           const isLightOn = Boolean(device?.state.power) && (item.category === 'light' || Boolean(device?.capabilities.some((cap) => cap.key === 'brightness')));
           const tone = isLightOn ? 'warm-selected' : item.category === 'ac' && device?.state.power ? 'cool-selected' : '';

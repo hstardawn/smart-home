@@ -1,0 +1,323 @@
+/* Scene V2: room focus, plan drafting overlays and overflow-safe toolbars. */
+
+.viewport-container .stage-pill-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: auto;
+  min-width: max-content;
+  white-space: nowrap;
+  word-break: keep-all;
+  line-height: 1.2;
+}
+
+.viewport-container .stage-pill-btn svg {
+  flex: 0 0 auto;
+}
+
+.viewport-container .stage-edit-pill {
+  width: max-content;
+  max-width: calc(100% - 20px);
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 4px;
+  border-radius: 18px;
+}
+
+.viewport-container .stage-edit-pill .stage-divider {
+  flex: 0 0 1px;
+}
+
+.viewport-container .stage-bottom-pill {
+  width: max-content;
+  max-width: calc(100% - 20px);
+}
+
+.viewport-container .stage-edit-hint {
+  max-width: calc(100% - 28px);
+  text-align: center;
+  line-height: 1.45;
+}
+
+/* Selected-room information layer: exactly one card, only on an explicit room selection. */
+.room-info-layer {
+  min-width: 154px;
+  max-width: 236px;
+  padding: 8px 10px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 13px;
+  background: var(--bg-floating-pill);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: auto;
+  user-select: none;
+}
+
+.room-info-title {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 12.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.room-info-title:hover .room-info-focus {
+  color: var(--amber-text);
+  background: var(--amber-soft);
+}
+
+.room-info-focus {
+  padding: 2px 6px;
+  border-radius: 999px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  font-size: 9.5px;
+  font-weight: 600;
+  transition: color 0.16s ease, background-color 0.16s ease;
+}
+
+.room-info-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.room-info-metrics > span {
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+
+.room-info-metrics > .room-occupied {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+[data-theme='night'] .room-info-metrics > .room-occupied {
+  color: #6ee7b7;
+}
+
+.room-plan-label {
+  padding: 4px 9px;
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  border-radius: 999px;
+  background: var(--bg-floating-pill);
+  color: var(--text-secondary);
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.16s ease, background-color 0.16s ease, transform 0.16s ease;
+}
+
+.room-plan-label:hover {
+  color: var(--text-primary);
+  background: var(--bg-card);
+  transform: translateY(-1px);
+}
+
+.plan-dimension-label {
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--bg-floating-pill);
+  color: var(--text-secondary);
+  box-shadow: 0 3px 10px rgba(15, 23, 42, 0.07);
+  font-size: 10.5px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+/* Passive spatial audit panel in edit mode. */
+.spatial-audit-panel {
+  position: absolute;
+  left: 14px;
+  bottom: 64px;
+  z-index: 16;
+  width: 232px;
+  max-width: calc(100% - 28px);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 14px;
+  background: var(--bg-floating-pill);
+  box-shadow: var(--shadow-floating);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  overflow: hidden;
+}
+
+.spatial-audit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 7px;
+  width: 100%;
+  padding: 8px 10px;
+  border: none;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 11.5px;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.spatial-audit-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.spatial-audit-count {
+  margin-left: auto;
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.spatial-audit-count.ok {
+  color: #047857;
+  background: rgba(16, 185, 129, 0.14);
+}
+
+[data-theme='night'] .spatial-audit-count.ok {
+  color: #6ee7b7;
+}
+
+.spatial-audit-count.warn {
+  color: var(--amber-text);
+  background: var(--amber-soft);
+}
+
+.spatial-audit-body {
+  max-height: 188px;
+  padding: 0 8px 8px;
+  overflow-y: auto;
+  border-top: 1px solid var(--divider);
+}
+
+.spatial-audit-summary,
+.spatial-audit-more {
+  padding: 7px 2px 5px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.spatial-audit-clear {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 2px 2px;
+  color: var(--text-secondary);
+  font-size: 10.5px;
+  line-height: 1.4;
+}
+
+.spatial-audit-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.spatial-audit-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  width: 100%;
+  padding: 6px 7px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-primary);
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.spatial-audit-item:hover {
+  background: var(--bg-subtle);
+}
+
+.spatial-audit-dot {
+  flex: 0 0 auto;
+  width: 6px;
+  height: 6px;
+  margin-top: 4px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.spatial-audit-dot.overlap {
+  background: #e06b4f;
+}
+
+.spatial-audit-dot.wall_too_short {
+  background: #d97706;
+}
+
+.spatial-audit-dot.out_of_bounds {
+  background: #3b82f6;
+}
+
+@media (max-width: 1100px) {
+  .viewport-container .stage-edit-pill {
+    max-width: calc(100% - 12px);
+    gap: 3px;
+    padding: 4px 6px;
+  }
+
+  .viewport-container .stage-edit-pill .stage-pill-btn {
+    padding: 4px 7px;
+    font-size: 11px;
+  }
+
+  .viewport-container .stage-edit-pill .stage-pill-btn svg {
+    margin-right: 2px !important;
+  }
+
+  .viewport-container .stage-edit-hint {
+    top: 72px;
+    max-width: calc(100% - 16px);
+    padding: 4px 10px;
+    font-size: 11px;
+  }
+
+  .spatial-audit-panel {
+    left: 8px;
+    bottom: 56px;
+    width: 208px;
+  }
+}
+
+@media (max-height: 700px) {
+  .spatial-audit-body {
+    max-height: 126px;
+  }
+}

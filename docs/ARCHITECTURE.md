@@ -6,7 +6,7 @@
 
 ### 3D 选型
 
-选用 **Three.js 0.170（MIT，GitHub 约 12.2 万星）+ React Three Fiber（MIT，约 3.4 万星）+ Drei + Zustand**。2D 画布共享同一份米制坐标模型，通过投影切换 2D/3D。课程材料中的 `lohith9/Home_View` 仅 4 星且无许可证，不作为代码来源；保留其“同一数据源双视图”的思想，但独立实现。界面使用 React 18 + Ant Design 5 + Vite。
+选用 **Three.js 0.170（MIT，GitHub 约 12.2 万星）+ React Three Fiber（MIT，约 3.4 万星）+ Drei + Zustand**。2D 画布共享同一份米制坐标模型，通过投影切换 2D/3D，房间聚焦、房间摘要、状态化家具与空间检查共用空间 store。界面使用 React 18 + Ant Design 5 + Vite，产品壳划分为全屋总览、3D 空间、设备中心、自动化与洞察四个模式。
 
 ### 后端技术栈
 
@@ -46,18 +46,20 @@ React/AntD/R3F ──REST/WS──▶ presentation
 
 | 能力 | admin | member | guest |
 |---|---:|---:|---:|
-| 查看户型、设备、环境 | ✓ | ✓ | ✓ |
-| 普通设备控制、自然语言、场景触发 | ✓ | ✓ | 仅客厅灯/窗帘 |
+| 查看户型、设备、环境、总览 | ✓ | ✓ | 仅授权客厅 |
+| 普通设备控制、自然语言 | ✓ | ✓ | 仅客厅灯/窗帘 |
+| 场景列表与触发、执行记录 | ✓ | ✓ | ✗ |
 | 敏感场景（离家/睡眠） | ✓ | ✓ | ✗ |
 | 编辑户型、家具增删改/导入 | ✓ | ✗ | ✗ |
 | 设备类型、阈值配置、规则、故障注入 | ✓ | ✗ | ✗ |
 
-认证使用 HS256 JWT，`/api/auth/login` 与 `/healthz` 公开；其余 REST 需 `Authorization: Bearer`，WebSocket 使用 `?token=`。JWT 密钥由 `JWT_SECRET` 注入，缺失时进程内随机生成。
+认证使用 HS256 JWT，`/api/auth/login` 与 `/healthz` 公开。其余 REST 需 `Authorization: Bearer`，WebSocket 使用 `?token=`。`start.sh` 在 `.env` 缺失或仍为占位值时生成随机 `JWT_SECRET`，显式配置少于 32 字节会拒绝启动。访客的设备历史、状态日志、户型、房间、家具、场景与聚合响应均在服务端裁剪或返回 403。登录失败按 IP 滑动窗口限流，响应包含 `X-Request-ID` 与基础安全头。同源 Nginx 部署不需要 CORS，默认不发送通配头，可选 `CORS_ALLOWED_ORIGINS` 配置精确白名单。
 
 ## 4. REST / WS 契约
 
 - `POST /api/auth/login`，`GET /api/auth/me`
-- `GET|PUT /api/floorplan`
+- `GET|PUT /api/floorplan`，`PUT` 必须与当前 `floorplanVersion` 一致，零版本或省略版本同样返回 409，服务端校验房间/墙体/家具结构、家具越界与旋转后重叠
+- `GET /api/dashboard/summary`、`GET /api/activity?limit=20`
 - `GET|POST /api/rooms`，`PUT|DELETE /api/rooms/:id`
 - `GET|POST /api/furniture`，`PUT|DELETE /api/furniture/:id`
 - `POST /api/furniture/import`（JSON/CSV），`GET /api/furniture/export?format=json|csv`
@@ -69,6 +71,7 @@ React/AntD/R3F ──REST/WS──▶ presentation
 - `GET|POST /api/scenes`，`PUT|DELETE /api/scenes/:id`，`POST /api/scenes/:id/trigger`（兼容 `/activate`）
 - `GET /api/scene-executions/:id`
 - `GET /api/env/latest`，`PUT /api/env/:roomId`，`POST /api/env/evaluate`
+- `GET /api/env/simulation`，`PUT /api/env/simulation`，请求体 `{enabled, intervalSeconds?}`，间隔 5–300 秒
 - `GET|PUT /api/configs`
 - `GET|POST|PUT|DELETE /api/automations[/:id]`
 - `POST /api/nl/command`，`POST /api/confirmations/:token`
@@ -80,8 +83,10 @@ React/AntD/R3F ──REST/WS──▶ presentation
 ### F5 动态温控
 保持 `strategy.EvaluateThermal` 的 1℃ 滞回、季节区间、湿度/室外修正、传感器离线与最小启停保护；返回目标温度、模式、是否启停及中文解释。场景触发必须经此函数。
 
-### E1 五级仲裁
-`P0 安全保护 > P1 用户/手动接管 > P2 家庭模式 > P3 环境舒适 > P4 节能/习惯`。手动控制成功后在设备 `manualOverrides` 写入 `(capability, expiresAt)`，默认 30 分钟；仲裁只让位该能力，例如调亮度不阻止色温自动策略。离家模式抑制低照度补光；无人超时关灯；高湿优先除湿；无变化时不重复下发。
+### E1 五级仲裁与自主模拟
+服务启动时读取 `SIMULATE_ENV` 与 `ENV_SIM_INTERVAL_SECONDS`。每个周期按 UTC 日周期相位与房间小偏移平滑漂移温度、湿度、光照并保留 1 位小数或整数精度，写入环境读数后广播 `env_updated`，再执行策略评估。离线传感器不写入也不广播。模拟开关和周期为进程内状态，重启后恢复环境变量配置。
+
+仲裁顺序为 `P0 安全保护 > P1 用户/手动接管 > P2 家庭模式 > P3 环境舒适 > P4 节能/习惯`。手动控制成功后在设备 `manualOverrides` 写入 `(capability, expiresAt)`，默认 30 分钟；仲裁只让位该能力，例如调亮度不阻止色温自动策略。离家模式抑制低照度补光；无人超时关灯；高湿优先除湿；无变化时不重复下发。
 
 ### E3 自然语言
 解析 `{room, device, action, parameter}`；支持“客厅空调调到 26 度”、房间歧义选项、会话指代（“关掉它”“再高一点”）；门锁解锁等危险操作必须单次有效、60 秒过期的二次确认；所有值经能力白名单和值域校验；可选 OpenAI-compatible LLM 不可用时自动走确定性规则降级。
@@ -92,10 +97,11 @@ React/AntD/R3F ──REST/WS──▶ presentation
 ## 6. 部署与非功能
 
 - `docker compose up -d --build`：PostgreSQL + Go API + Nginx/React；宿主机只发布 Nginx 单入口（默认 8888，可用 `WEB_PORT` 覆盖），API 与数据库仅在 Compose 内网。
-- `SEED_MODE=demo|blank` 双数据集；demo 含三室户型、设备、场景、环境、阈值、示范习惯日志。
-- 50 件家具压力开关用于前端 FPS 观测；命令校验和状态更新目标 ≤1s。
+- `SEED_MODE=demo|blank` 双数据集，`SIMULATE_ENV=true` 与 `ENV_SIM_INTERVAL_SECONDS=15` 为默认模拟配置。
+- Nginx 开启 gzip、静态资源缓存、安全头与单一代理入口，`/ws/` 关闭访问日志以避免查询串令牌落盘。
+- 50 件家具压力开关只在管理员 `?debug=1` 出现，用于前端 FPS 观测，命令校验和状态更新目标 ≤1s。
 - 所有敏感值走环境变量，`.env.example` 只放占位值。Nginx 同源代理 `/healthz`、`/api` 和 `/ws`。
-- 测试层次：Go 单元/集成（含竞态）、Vitest、Node 端到端 API/WS 冒烟、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 检查。
+- 测试层次：Go 单元/集成（含竞态）、Vitest、18 组 Node 端到端 API/WS、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 / 1024×768 检查。
 
 ## 7. 数据库 ER 图
 

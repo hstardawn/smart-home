@@ -1,6 +1,7 @@
 package strategy
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"regexp"
@@ -17,6 +18,18 @@ var (
 	kelvinPattern      = regexp.MustCompile(`(?i)(\d{4,5})\s*(?:k|开尔文)`)
 	setValuePattern    = regexp.MustCompile(`(?:调到|调至|设为|设置为|温度(?:为|设为|调到|调至)?|湿度(?:为|设为|调到|调至)?|亮度(?:为|调到|调至|设为)?|色温(?:为|调到|调至|设为)?|到)\s*(\d+(?:\.\d+)?)`)
 )
+
+const (
+	NLSummaryParameterOutOfRange = "参数超出允许范围"
+	NLSummaryParameterStep       = "参数不符合步进要求"
+)
+
+type nlValidationError struct {
+	summary string
+	detail  string
+}
+
+func (e *nlValidationError) Error() string { return e.detail }
 
 type nlIntent struct {
 	Domain     string
@@ -43,6 +56,7 @@ type NLInterpretation struct {
 	Candidates           []NLCandidate
 	Ambiguous            bool
 	Error                string
+	ErrorSummary         string
 	Intent               model.ParsedIntent
 	Patch                map[string]any
 	Summary              string
@@ -161,10 +175,14 @@ func InterpretNL(text string, devices []model.DeviceDTO, rooms []model.RoomDTO, 
 	}
 	if len(candidates) > 1 {
 		options := make([]NLCandidate, 0, len(candidates))
+		var firstErr error
 		for _, d := range candidates {
 			roomName := roomDisplayName(rooms, d.RoomID)
 			patch, err := buildPatch(d, intent)
 			if err != nil {
+				if firstErr == nil {
+					firstErr = err
+				}
 				continue
 			}
 			options = append(options, NLCandidate{
@@ -173,6 +191,9 @@ func InterpretNL(text string, devices []model.DeviceDTO, rooms []model.RoomDTO, 
 			})
 		}
 		if len(options) == 0 {
+			if firstErr != nil {
+				return interpretationError(firstErr)
+			}
 			return NLInterpretation{Error: "候选设备均不支持该参数，请检查能力值域"}
 		}
 		return NLInterpretation{
@@ -184,7 +205,7 @@ func InterpretNL(text string, devices []model.DeviceDTO, rooms []model.RoomDTO, 
 	device := candidates[0]
 	patch, err := buildPatch(device, intent)
 	if err != nil {
-		return NLInterpretation{Error: err.Error()}
+		return interpretationError(err)
 	}
 	roomName := roomDisplayName(rooms, device.RoomID)
 	action := actionName(intent, patch)
@@ -539,15 +560,30 @@ func validateNumericCapability(device stateDevice, key string, value, defaultMin
 		step = capability.Step
 	}
 	if value < minV || value > maxV {
-		return fmt.Errorf("%s %.2g 超出允许范围 [%.2g, %.2g]", label, value, minV, maxV)
+		return &nlValidationError{
+			summary: NLSummaryParameterOutOfRange,
+			detail:  fmt.Sprintf("%s %s 超出允许范围，允许范围 [%s, %s]", label, formatNumber(value), formatNumber(minV), formatNumber(maxV)),
+		}
 	}
 	if step > 0 {
 		steps := (value - minV) / step
 		if math.Abs(steps-math.Round(steps)) > 1e-6 {
-			return fmt.Errorf("%s必须按 %.2g 步进设置", label, step)
+			return &nlValidationError{
+				summary: NLSummaryParameterStep,
+				detail:  fmt.Sprintf("%s必须按 %s 步进设置", label, formatNumber(step)),
+			}
 		}
 	}
 	return nil
+}
+
+func interpretationError(err error) NLInterpretation {
+	out := NLInterpretation{Error: err.Error()}
+	var validationErr *nlValidationError
+	if errors.As(err, &validationErr) {
+		out.ErrorSummary = validationErr.summary
+	}
+	return out
 }
 
 func validateEnumCapability(device stateDevice, key, value string, defaults []string, label string) error {

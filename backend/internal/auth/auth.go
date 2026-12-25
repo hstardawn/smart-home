@@ -58,6 +58,8 @@ func New(users UserLookup, configuredSecret string) (*Service, error) {
 			return nil, err
 		}
 		secret = base64.RawURLEncoding.EncodeToString(raw)
+	} else if len([]byte(secret)) < 32 {
+		return nil, errors.New("JWT_SECRET 至少需要 32 字节")
 	}
 	return &Service{users: users, secret: []byte(secret), ttl: 12 * time.Hour, now: time.Now}, nil
 }
@@ -225,6 +227,23 @@ func CanTriggerSensitiveScene(user model.UserDTO, sceneID string) bool {
 		return user.Role == RoleAdmin || user.Role == RoleMember
 	}
 	return true
+}
+
+// CanAccessRoom applies guest room allow-list filtering. An empty list keeps
+// the legacy default of exposing the living room only.
+func CanAccessRoom(user model.UserDTO, roomID string) bool {
+	if user.Role != RoleGuest {
+		return true
+	}
+	if len(user.AllowedRooms) == 0 {
+		return roomID == "room-living"
+	}
+	for _, allowed := range user.AllowedRooms {
+		if allowed == roomID {
+			return true
+		}
+	}
+	return false
 }
 
 func userDTO(row *model.UserRecord) model.UserDTO {

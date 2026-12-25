@@ -63,6 +63,27 @@ if [[ ! -f .env ]]; then
   echo "已从 .env.example 创建 .env（不会覆盖已有文件）。"
 fi
 
+if [[ -z "${JWT_SECRET:-}" ]]; then
+  current_jwt="$(read_env_value JWT_SECRET)"
+  if [[ -z "$current_jwt" || "$current_jwt" == "local-smart-home-jwt-change-me-at-least-32-chars" ]]; then
+    if command -v openssl >/dev/null 2>&1; then
+      generated_jwt="$(openssl rand -hex 32)"
+    else
+      generated_jwt="$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | base64 | tr -d '\n')"
+    fi
+    tmp_env="$(mktemp "${TMPDIR:-/tmp}/smart-home-env.XXXXXX")"
+    awk -v secret="$generated_jwt" '
+      BEGIN { replaced = 0 }
+      /^[[:space:]]*JWT_SECRET=/ { print "JWT_SECRET=" secret; replaced = 1; next }
+      { print }
+      END { if (!replaced) print "JWT_SECRET=" secret }
+    ' .env >"$tmp_env"
+    mv "$tmp_env" .env
+    unset generated_jwt
+    echo "已在 .env 中生成随机 JWT_SECRET。"
+  fi
+fi
+
 if [[ "$force_blank" -eq 1 ]]; then
   seed_mode="blank"
 else

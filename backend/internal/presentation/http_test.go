@@ -51,7 +51,7 @@ func newTestEnv(t *testing.T, mode string) *testEnv {
 	if err := store.SeedMode(context.Background(), mode); err != nil {
 		t.Fatal(err)
 	}
-	authService, err := auth.New(store, "integration-test-secret")
+	authService, err := auth.New(store, "integration-test-secret-0123456789abcdef")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -276,12 +276,12 @@ func TestFloorplanFurnitureTypesImportExportAndDynamicDevice(t *testing.T) {
 	}
 
 	// Furniture CRUD + filters.
-	item := map[string]any{"id": "furn-test-lamp", "name": "测试落地灯", "category": "light", "roomId": "room-study", "position": []float64{1, 0, 1}, "rotationY": 0.2, "dimensions": []float64{0.4, 1.6, 0.4}, "notes": "可移动"}
+	item := map[string]any{"id": "furn-test-lamp", "name": "测试落地灯", "category": "light", "roomId": "room-study", "position": []float64{1, 0, -1.0}, "rotationY": 0.2, "dimensions": []float64{0.4, 1.6, 0.4}, "notes": "可移动"}
 	status, _, raw = env.jsonRequest(t, http.MethodPost, "/api/furniture", admin, item)
 	if status != http.StatusCreated {
 		t.Fatalf("create furniture: %d %s", status, raw)
 	}
-	item["position"] = []float64{1.5, 0, 2.1}
+	item["position"] = []float64{1.5, 0, -0.7}
 	status, _, raw = env.jsonRequest(t, http.MethodPut, "/api/furniture/furn-test-lamp", admin, item)
 	if status != 200 {
 		t.Fatalf("update furniture: %d %s", status, raw)
@@ -322,9 +322,10 @@ func TestFloorplanFurnitureTypesImportExportAndDynamicDevice(t *testing.T) {
 		"deviceId": "dev-humidifier-1", "position": []float64{-3, 0, 0}, "rotationY": 0, "dimensions": []float64{0.4, 0.8, 0.4},
 	})
 	for i := 0; i < 21; i++ {
+		col, row := i%7, i/7
 		items = append(items, map[string]any{
 			"id": fmt.Sprintf("furn-import-%02d", i+1), "name": fmt.Sprintf("导入家具 %02d", i+1), "category": "table",
-			"roomId": "room-study", "position": []float64{1 + float64(i)*0.1, 0, 0}, "rotationY": 0, "dimensions": []float64{0.5, 0.5, 0.5},
+			"roomId": "room-living", "position": []float64{-3.6 + float64(col)*0.4, 0, -2.6 + float64(row)*0.4}, "rotationY": 0, "dimensions": []float64{0.28, 0.28, 0.28},
 		})
 	}
 	status, imported, raw := env.jsonRequest(t, http.MethodPost, "/api/furniture/import", admin, items)
@@ -356,7 +357,7 @@ func TestFloorplanFurnitureTypesImportExportAndDynamicDevice(t *testing.T) {
 	// Frontend sends {format, content}; backend must unwrap it as well.
 	wrappedContent, _ := json.Marshal([]map[string]any{{
 		"id": "furn-wrapper-1", "name": "包装导入家具", "category": "table", "roomId": "room-study",
-		"position": []float64{2, 0, 2}, "rotationY": 0, "dimensions": []float64{0.5, 0.5, 0.5},
+		"position": []float64{1.2, 0, -1.0}, "rotationY": 0, "dimensions": []float64{0.5, 0.5, 0.5},
 	}})
 	status, wrapped, raw := env.jsonRequest(t, http.MethodPost, "/api/furniture/import", admin, map[string]any{"format": "json", "content": string(wrappedContent)})
 	if status != 200 || int(num(t, wrapped["imported"])) != 1 {
@@ -368,7 +369,10 @@ func TestFloorplanFurnitureTypesImportExportAndDynamicDevice(t *testing.T) {
 	w := csv.NewWriter(&csvBuf)
 	_ = w.Write([]string{"id", "name", "category", "roomId", "deviceId", "position", "rotationY", "dimensions", "notes"})
 	for i := 0; i < 20; i++ {
-		_ = w.Write([]string{fmt.Sprintf("csv-furn-%02d", i+1), fmt.Sprintf("CSV 家具 %02d", i+1), "cabinet", "room-bedroom", "", "[1,0,1]", "0", "[0.5,0.5,0.5]", "csv"})
+		x := -0.55 + float64(i%2)*0.4
+		z := -3.0 + float64(i/2)*0.35
+		position := fmt.Sprintf("[%.2f,0,%.2f]", x, z)
+		_ = w.Write([]string{fmt.Sprintf("csv-furn-%02d", i+1), fmt.Sprintf("CSV 家具 %02d", i+1), "cabinet", "room-living", "", position, "0", "[0.16,0.16,0.16]", "csv"})
 	}
 	w.Flush()
 	req, _ := http.NewRequest(http.MethodPost, env.server.URL+"/api/furniture/import", bytes.NewReader(csvBuf.Bytes()))
@@ -426,9 +430,13 @@ func TestFloorplanFurnitureTypesImportExportAndDynamicDevice(t *testing.T) {
 		t.Fatalf("delete device type: %d %s", status, raw)
 	}
 
-	// PUT floorplan remains compatible and increments version.
-	status, saved, raw := env.jsonRequest(t, http.MethodPut, "/api/floorplan", admin, plan)
-	if status != 200 || num(t, saved["floorplanVersion"]) <= num(t, plan["floorplanVersion"]) {
+	// PUT floorplan remains compatible and increments version when the current version is sent.
+	status, currentPlan, raw := env.jsonRequest(t, http.MethodGet, "/api/floorplan", admin, nil)
+	if status != 200 {
+		t.Fatalf("reload floorplan before put: %d %s", status, raw)
+	}
+	status, saved, raw := env.jsonRequest(t, http.MethodPut, "/api/floorplan", admin, currentPlan)
+	if status != 200 || num(t, saved["floorplanVersion"]) <= num(t, currentPlan["floorplanVersion"]) {
 		t.Fatalf("put floorplan: %d %s", status, raw)
 	}
 }
