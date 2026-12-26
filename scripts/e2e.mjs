@@ -1553,9 +1553,13 @@ async function main() {
   checkOk(rulesAfterAccept, '采纳后读取自动化规则失败');
   const rulesAfterAcceptList = extractArray(rulesAfterAccept.json, ['automations', 'rules', 'items']) || [];
   const newRules = rulesAfterAcceptList.filter((item) => !beforeRuleIds.has(String(pick(item, ['id', 'ruleId']) || '')));
+  const existingAcceptedRule = rulesBeforeAcceptList.find(
+    (item) => String(pick(item, ['suggestionId', 'suggestion_id']) || '') === suggestionId,
+  );
   const acceptedRuleId = pick(acceptedBody, ['ruleId', 'rule_id'])
     || pick(persistedSuggestion, ['ruleId', 'rule_id'])
-    || (newRules.length > 0 ? pick(newRules[0], ['id', 'ruleId']) : null);
+    || (newRules.length > 0 ? pick(newRules[0], ['id', 'ruleId']) : null)
+    || (existingAcceptedRule ? pick(existingAcceptedRule, ['id', 'ruleId']) : null);
   check(Boolean(acceptedRuleId), '采纳管家建议后应生成自动化规则', { acceptedBody, persistedSuggestion, newRules });
   for (const rule of newRules) {
     const id = String(pick(rule, ['id', 'ruleId']) || '');

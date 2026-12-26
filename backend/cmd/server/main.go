@@ -12,6 +12,7 @@ import (
 	"github.com/hstardawn/smart-home/backend/internal/control"
 	"github.com/hstardawn/smart-home/backend/internal/data"
 	"github.com/hstardawn/smart-home/backend/internal/presentation"
+	"github.com/hstardawn/smart-home/backend/internal/strategyclient"
 )
 
 func main() {
@@ -36,6 +37,14 @@ func main() {
 	}
 	hub := presentation.NewHub()
 	service := control.New(store, hub.Broadcast)
+	if client := strategyclient.New(
+		os.Getenv("STRATEGY_SERVICE_URL"),
+		os.Getenv("STRATEGY_SERVICE_TOKEN"),
+		strategyServiceTimeout(),
+	); client != nil {
+		service.SetRemoteNLStrategy(client)
+		log.Printf("strategy service client enabled")
+	}
 	router := presentation.NewRouter(service, hub, authService)
 	simEnabled, simIntervalSeconds := environmentSimulationConfig()
 	if _, err := service.UpdateEnvironmentSimulation(control.EnvironmentSimulationPatch{
@@ -62,6 +71,20 @@ func main() {
 	if err := router.Run(":" + port); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func strategyServiceTimeout() time.Duration {
+	const fallback = 3 * time.Second
+	raw := strings.TrimSpace(os.Getenv("STRATEGY_SERVICE_TIMEOUT_MS"))
+	if raw == "" {
+		return fallback
+	}
+	milliseconds, err := strconv.Atoi(raw)
+	if err != nil || milliseconds <= 0 {
+		log.Printf("invalid STRATEGY_SERVICE_TIMEOUT_MS=%q, using default %s", raw, fallback)
+		return fallback
+	}
+	return time.Duration(milliseconds) * time.Millisecond
 }
 
 func environmentSimulationConfig() (bool, int) {

@@ -15,6 +15,15 @@ echo "==> go test -race"
 echo "==> go vet"
 (cd backend && go vet ./...)
 
+echo "==> Python strategy service tests"
+if command -v uv >/dev/null 2>&1; then
+  uv run --with fastapi --with 'uvicorn[standard]' --with httpx --with pytest python -m pytest -q
+elif python3 -c "import fastapi, httpx, pytest" >/dev/null 2>&1; then
+  python3 -m pytest -q
+else
+  echo "未找到 uv 或 Python FastAPI/pytest 依赖，跳过策略服务测试" >&2
+fi
+
 echo "==> npm test"
 (cd frontend && npm test)
 

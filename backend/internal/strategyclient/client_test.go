@@ -1,0 +1,89 @@
+package strategyclient
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestParseNLSendsInternalTokenAndDecodesIntent(t *testing.T) {
+	var got NLParseRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/internal/v1/nl/parse" {
+			t.Fatalf("unexpected request %s %s", r.Method, r.URL.Path)
+		}
+		if r.Header.Get("X-Internal-Token") != "secret-token" {
+			t.Fatalf("missing internal token: %q", r.Header.Get("X-Internal-Token"))
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"status":"intent_ready","summary":"已理解","explanation":"ok","intents":[{"deviceId":"dev-ac-living","capabilityKey":"targetTemp","value":25.5}]}`))
+	}))
+	defer server.Close()
+
+	client := New(server.URL+"/", "secret-token", time.Second)
+	if client == nil {
+		t.Fatal("client must be configured")
+	}
+	min, max := 16.0, 30.0
+	response, err := client.ParseNL(context.Background(), NLParseRequest{
+		Text: "再调低一点", SessionID: "s-1",
+		User: UserContext{UserID: "1", Role: "admin"},
+		Devices: []Device{{
+			DeviceID: "dev-ac-living", Name: "客厅空调", DeviceType: "ac",
+			RoomID: "room-living", RoomName: "客厅", Online: true,
+			Capabilities: []Capability{{Key: "targetTemp", Writable: true, Type: "range", Min: &min, Max: &max}},
+			State:        map[string]any{"targetTemp": 26.0},
+		}},
+		Rooms:   []Room{{RoomID: "room-living", Name: "客厅"}},
+		Context: &ConversationContext{DeviceID: "dev-ac-living", CapabilityKey: "targetTemp", Value: 26.0},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "intent_ready" || len(response.Intents) != 1 || response.Intents[0].CapabilityKey != "targetTemp" || response.Intents[0].Value != 25.5 {
+		t.Fatalf("unexpected response: %+v", response)
+	}
+	if got.Text != "再调低一点" || got.Context == nil || got.Context.DeviceID != "dev-ac-living" || got.Devices[0].DeviceType != "ac" {
+		t.Fatalf("unexpected payload: %+v", got)
+	}
+}
+
+func TestParseNLReturnsErrorOnNon2xx(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, `{"detail":"invalid internal token"}`, http.StatusUnauthorized)
+	}))
+	defer server.Close()
+	_, err := New(server.URL, "bad", time.Second).ParseNL(context.Background(), NLParseRequest{Text: "开灯"})
+	if err == nil || !strings.Contains(err.Error(), "401") {
+		t.Fatalf("expected status error, got %v", err)
+	}
+}
+
+func TestParseNLHonorsTimeoutAndNilClient(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		time.Sleep(150 * time.Millisecond)
+		_, _ = w.Write([]byte(`{"status":"intent_ready"}`))
+	}))
+	defer server.Close()
+	start := time.Now()
+	if _, err := New(server.URL, "", 25*time.Millisecond).ParseNL(context.Background(), NLParseRequest{Text: "开灯"}); err == nil {
+		t.Fatal("expected timeout error")
+	}
+	if elapsed := time.Since(start); elapsed > 120*time.Millisecond {
+		t.Fatalf("client did not honor timeout: %v", elapsed)
+	}
+	if New("  ", "", time.Second) != nil {
+		t.Fatal("blank URL should disable the strategy client")
+	}
+	var nilClient *Client
+	if _, err := nilClient.ParseNL(context.Background(), NLParseRequest{Text: "开灯"}); err == nil {
+		t.Fatal("nil client must return an error")
+	}
+}

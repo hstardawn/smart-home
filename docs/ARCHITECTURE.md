@@ -1,5 +1,9 @@
 # 灵境智居 Smart Home 架构设计
 
+![灵境智居系统架构图](./architecture-v2.svg)
+
+> 矢量源文件：[architecture-v2.svg](./architecture-v2.svg)，高清位图：[architecture-v2.png](./architecture-v2.png)。
+
 ## 1. 目标与边界
 
 面向单个家庭的可运行 Web 系统，完整闭环为：登录 → 建图/布家具 → 设备控制 → 场景联动 → 环境自适应/智能管家 → 实时反馈与恢复。真实硬件、移动端、多租户不在本期范围。
@@ -12,18 +16,35 @@
 
 Go 1.26 + Gin + GORM + GORM Gen + PostgreSQL 17 + WebSocket。参考 Argo 项目：`cmd/server` 仅作为 composition root，`cmd/gen` 只生成查询代码，内部按 `auth/model/data/device/control/strategy/presentation` 分层，依赖只向下流动。
 
+独立策略侧车使用 Python 3.11 + FastAPI，承载 `c-strategy` 的纯策略包 `strategy/`，封装在 `strategy_service/` 中。它只进行策略计算和自然语言解析，不持有数据库、JWT、设备驱动、命令幂等或 WebSocket；所有最终设备写入仍回到 Go 控制层。
+
 ```text
-React/AntD/R3F ──REST/WS──▶ presentation
-                              │
-                              ├─▶ auth（认证、角色矩阵）
-                              ├─▶ strategy（意图/温控/仲裁/习惯）
-                              ├─▶ control（命令/场景/重试/广播）
-                              │      └─▶ device（能力校验/模拟器/故障注入）
-                              └─▶ data（GORM Gen 查询/事务）
-                                        └─▶ PostgreSQL
+React/AntD/R3F
+      │ REST / WebSocket（同源）
+      ▼
+Nginx 唯一宿主机入口 :8888
+      │ proxy_pass api:8080
+      ▼
+Go Gin presentation（auth / REST / WS Hub）
+      ├─▶ control（CommandService / SceneExecutor / NLCommand 编排）
+      │      └─▶ device（能力校验 / 模拟器 / 故障注入）
+      ├─▶ strategy（Go 本地规则：首选与快速降级）
+      ├─▶ strategyclient ──内网 HTTP / X-Internal-Token──▶ FastAPI strategy:8000
+      │                                                     ├─▶ c-strategy（NL / 温控 / 仲裁 / 环境 / 习惯 / 场景）
+      │                                                     └─▶ 可选 HTTPS LLM（2.5s 超时）
+      └─▶ data（GORM Gen 查询 / 事务） ──▶ PostgreSQL 17
 ```
 
-策略层只输出 `CommandPlan`，不能直接写数据库或调用驱动；设备层不感知用户、房间和策略；状态变更在事务提交后由控制层发布事件。WebSocket 协议为“快照 + 增量 + 单调 stateVersion”，重连时先缓冲增量再拉取快照，丢弃旧版本并重放新版本。
+### FastAPI 策略侧车
+
+- 仅 Compose 内网 `expose: 8000`，不发布宿主机端口；宿主机仍只有 Nginx 的 `8888`。
+- 内部接口：`GET /healthz`、`POST /internal/v1/nl/parse`、`/temperature/evaluate`、`/environment/evaluate`、`/scene/plan`、`/habits/analyze`、`/intents/arbitrate`、`/overrides/begin`、`GET /internal/v1/overrides`。
+- 内部鉴权：`STRATEGY_SERVICE_TOKEN` 非空时，`/internal/*` 必须携带 `X-Internal-Token`（常量时间比较），`/healthz` 保持公开供 Compose 健康检查。
+- 多轮对话：Go 的 `nl_sessions` 是权威上下文；调用 FastAPI 时同步 `device_id/capability/value`，返回的确认请求带 `targetDeviceId/targetCapability/targetValue`，由 Go 签发 60 秒单次确认令牌。
+- 降级策略：Go 本地规则先解析；明确的参数越界/步进错误直接由 Go 返回精确中文提示；本地未识别的表达才调用 FastAPI。仅 `intent_ready`、`ambiguous`、`confirmation_required` 会被控制层接收，再走 Go 权限、能力、值域、幂等、审计与事务后广播。FastAPI 超时、不可达、非 2xx、格式错误或返回 rejected 时回退 Go 本地拒绝结果。
+- 可选外部模型：只有 FastAPI 通过 HTTPS 调用 Chat Completions（默认 DeepSeek `https://api.deepseek.com` / `deepseek-flash`，2.5 秒超时），不跟随 HTTPS 重定向；未设置 `SMART_HOME_LLM_API_KEY` 时不发起外部请求。
+
+策略层只输出 `DeviceIntent`/`CommandPlan`，不能直接写数据库或调用驱动；设备层不感知用户、房间和策略；状态变更在事务提交后由控制层发布事件。WebSocket 协议为“快照 + 增量 + 单调 stateVersion”，重连时先缓冲增量再拉取快照，丢弃旧版本并重放新版本。
 
 ## 2. 数据模型
 
@@ -96,12 +117,12 @@ React/AntD/R3F ──REST/WS──▶ presentation
 
 ## 6. 部署与非功能
 
-- `docker compose up -d --build`：PostgreSQL + Go API + Nginx/React；宿主机只发布 Nginx 单入口（默认 8888，可用 `WEB_PORT` 覆盖），API 与数据库仅在 Compose 内网。
+- `docker compose up -d --build`：PostgreSQL + Go API + FastAPI 策略侧车 + Nginx/React；宿主机只发布 Nginx 单入口（默认 8888，可用 `WEB_PORT` 覆盖），API、数据库与 FastAPI 仅在 Compose 内网。
 - `SEED_MODE=demo|blank` 双数据集，`SIMULATE_ENV=true` 与 `ENV_SIM_INTERVAL_SECONDS=15` 为默认模拟配置。
 - Nginx 开启 gzip、静态资源缓存、安全头与单一代理入口，`/ws/` 关闭访问日志以避免查询串令牌落盘。
 - 50 件家具压力开关只在管理员 `?debug=1` 出现，用于前端 FPS 观测，命令校验和状态更新目标 ≤1s。
 - 所有敏感值走环境变量，`.env.example` 只放占位值。Nginx 同源代理 `/healthz`、`/api` 和 `/ws`。
-- 测试层次：Go 单元/集成（含竞态）、Vitest、18 组 Node 端到端 API/WS、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 / 1024×768 检查。
+- 测试层次：Go 60 个单元/集成测试（含竞态）、Python 65 项 FastAPI/策略测试、Vitest 47 项、18 组 Node 端到端 API/WS、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 / 1024×768 检查。
 
 ## 7. 数据库 ER 图
 

@@ -5,18 +5,29 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
+	"strings"
 	"time"
 
 	"github.com/hstardawn/smart-home/backend/internal/auth"
 	"github.com/hstardawn/smart-home/backend/internal/data"
 	"github.com/hstardawn/smart-home/backend/internal/model"
 	"github.com/hstardawn/smart-home/backend/internal/strategy"
+	"github.com/hstardawn/smart-home/backend/internal/strategyclient"
 )
 
 const (
 	nlSessionTTL    = 30 * time.Minute
 	confirmationTTL = 60 * time.Second
 )
+
+type RemoteNLStrategy interface {
+	ParseNL(context.Context, strategyclient.NLParseRequest) (*strategyclient.NLParseResponse, error)
+}
+
+func (s *Service) SetRemoteNLStrategy(remote RemoteNLStrategy) {
+	s.remoteNL = remote
+}
 
 func (s *Service) NLCommand(ctx context.Context, text, sessionID string) (*model.NLCommandResponse, error) {
 	actor, ok := auth.UserFromContext(ctx)
@@ -44,18 +55,24 @@ func (s *Service) NLCommand(ctx context.Context, text, sessionID string) (*model
 	}
 	rooms, _ := decodeRooms(plan.Rooms)
 
+	deviceByID := make(map[string]model.DeviceDTO, len(snap.Devices))
+	for _, d := range snap.Devices {
+		deviceByID[d.DeviceID] = d
+	}
+
 	var sessionPtr *model.NLSessionDTO
 	if session.DeviceID != "" {
 		sessionPtr = &session
 	}
 	interp := strategy.InterpretNL(text, snap.Devices, rooms, sessionPtr)
 	if interp.Error != "" {
+		if remoteResp := s.tryRemoteNL(ctx, text, &session, actor, snap.Devices, rooms, interp.ErrorSummary); remoteResp != nil {
+			resp, handled, err := s.handleRemoteNL(ctx, requestID, actor, session, remoteResp, deviceByID, rooms)
+			if handled || err != nil {
+				return resp, err
+			}
+		}
 		return rejectedInterpretation(requestID, session.ID, interp), nil
-	}
-
-	deviceByID := make(map[string]model.DeviceDTO, len(snap.Devices))
-	for _, d := range snap.Devices {
-		deviceByID[d.DeviceID] = d
 	}
 
 	if interp.Ambiguous {
@@ -212,6 +229,256 @@ func (s *Service) executeNLPatch(ctx context.Context, actor model.UserDTO, devic
 		})
 	}
 	return firstErr
+}
+
+func (s *Service) tryRemoteNL(ctx context.Context, text string, session *model.NLSessionDTO, actor model.UserDTO, devices []model.DeviceDTO, rooms []model.RoomDTO, errorSummary string) *strategyclient.NLParseResponse {
+	if s.remoteNL == nil || strings.TrimSpace(text) == "" {
+		return nil
+	}
+	if errorSummary == strategy.NLSummaryParameterOutOfRange || errorSummary == strategy.NLSummaryParameterStep {
+		return nil
+	}
+	types, err := s.store.ListDeviceTypes(ctx)
+	if err != nil {
+		types = nil
+	}
+	roomNames := make(map[string]string, len(rooms))
+	roomPayload := make([]strategyclient.Room, 0, len(rooms))
+	for _, room := range rooms {
+		roomNames[room.ID] = room.Name
+		roomPayload = append(roomPayload, strategyclient.Room{RoomID: room.ID, Name: room.Name})
+	}
+	devicePayload := make([]strategyclient.Device, 0, len(devices))
+	for i := range devices {
+		d := &devices[i]
+		capabilities := make([]strategyclient.Capability, 0, len(d.Capabilities))
+		for _, capability := range d.Capabilities {
+			options := make([]string, 0, len(capability.Options))
+			for _, option := range capability.Options {
+				options = append(options, option.Value)
+			}
+			capabilities = append(capabilities, strategyclient.Capability{
+				Key: capability.Key, Writable: capability.Writable, Type: capability.Type,
+				Min: capability.Min, Max: capability.Max, Step: capability.Step, Options: options,
+			})
+		}
+		devicePayload = append(devicePayload, strategyclient.Device{
+			DeviceID: d.DeviceID, Name: d.Name, DeviceType: resolveDeviceKind(d, types),
+			RoomID: d.RoomID, RoomName: roomNames[d.RoomID], Online: d.Online,
+			Capabilities: capabilities, State: strategyState(d.State),
+		})
+	}
+	contextSeed := &strategyclient.ConversationContext{DeviceID: session.DeviceID}
+	switch raw := session.LastParameter.(type) {
+	case map[string]any:
+		if key, ok := raw["capabilityKey"].(string); ok {
+			contextSeed.CapabilityKey = key
+		}
+		contextSeed.Value = raw["value"]
+	default:
+		contextSeed.Value = raw
+	}
+	allowedRooms := make([]string, len(actor.AllowedRooms))
+	copy(allowedRooms, actor.AllowedRooms)
+	response, err := s.remoteNL.ParseNL(ctx, strategyclient.NLParseRequest{
+		Text: text, SessionID: session.ID,
+		User:    strategyclient.UserContext{UserID: fmt.Sprint(actor.ID), Role: actor.Role, AllowedRoomIDs: allowedRooms},
+		Devices: devicePayload, Rooms: roomPayload, Context: contextSeed,
+		Now: s.now().UTC().Format(time.RFC3339Nano),
+	})
+	if err != nil {
+		log.Printf("strategy service unavailable, using local NL rules: %v", err)
+		return nil
+	}
+	if response.Status == "rejected" || response.Status == "" {
+		return nil
+	}
+	switch response.Status {
+	case "intent_ready", "ambiguous", "confirmation_required":
+		return response
+	default:
+		log.Printf("strategy service returned unsupported status %q, using local NL rules", response.Status)
+		return nil
+	}
+}
+
+func (s *Service) handleRemoteNL(ctx context.Context, requestID string, actor model.UserDTO, session model.NLSessionDTO, remote *strategyclient.NLParseResponse, deviceByID map[string]model.DeviceDTO, rooms []model.RoomDTO) (*model.NLCommandResponse, bool, error) {
+	nowTime := s.now().UTC()
+	switch remote.Status {
+	case "ambiguous":
+		options := make([]model.AmbiguityOption, 0, len(remote.AmbiguityOptions))
+		for _, option := range remote.AmbiguityOptions {
+			deviceID := strings.TrimPrefix(option.OptionID, "device-")
+			device, exists := deviceByID[deviceID]
+			if !exists || !auth.CanControlDevice(actor, device.RoomID, s.deviceKind(ctx, &device)) || strings.TrimSpace(option.CommandText) == "" {
+				continue
+			}
+			label := option.Label
+			if label == "" {
+				label = device.Name
+			}
+			description := option.Description
+			if roomName := roomNameByID(rooms, device.RoomID); roomName != "" || device.DeviceType != "" {
+				description = strings.Trim(strings.TrimSpace(roomName)+" · "+strings.TrimSpace(device.DeviceType), " ·")
+			}
+			options = append(options, model.AmbiguityOption{
+				OptionID: "opt-" + device.DeviceID, Label: label,
+				Description: description, CommandText: option.CommandText,
+			})
+		}
+		if len(options) == 0 {
+			return nil, false, nil
+		}
+		summary := remote.Summary
+		if summary == "" {
+			summary = "找到多个可选设备，你想控制哪一处？"
+		}
+		explanation := remote.Explanation
+		if explanation == "" {
+			explanation = "请选择具体设备或房间后继续。"
+		}
+		return &model.NLCommandResponse{
+			RequestID: requestID, SessionID: session.ID, Status: "ambiguous",
+			Summary: summary, Explanation: explanation, AmbiguityOptions: options,
+			Parsed: &model.ParsedIntent{Action: "select_device", Device: options[0].Label},
+		}, true, nil
+
+	case "confirmation_required":
+		device, exists := deviceByID[remote.TargetDeviceID]
+		if !exists || strings.TrimSpace(remote.TargetCapability) == "" || remote.TargetValue == nil {
+			return nil, false, nil
+		}
+		if !auth.CanControlDevice(actor, device.RoomID, s.deviceKind(ctx, &device)) {
+			return nil, false, fmt.Errorf("%w: guest 仅可控制客厅灯与窗帘", ErrForbidden)
+		}
+		patch := map[string]any{remote.TargetCapability: remote.TargetValue}
+		if err := s.saveRemoteNLSession(ctx, &session, device.DeviceID, device.RoomID, remote.TargetCapability, remote.TargetValue, nowTime); err != nil {
+			return nil, true, normalize(err)
+		}
+		token := randomID("tok")
+		expires := nowTime.Add(confirmationTTL)
+		title := fmt.Sprintf("确认解锁%s？", device.Name)
+		description := "解锁后门锁将解除锁定状态，请确认周围环境安全。凭证单次有效，60 秒后过期。"
+		explanation := remote.Explanation
+		if explanation == "" {
+			explanation = "解锁属于高风险操作，需要二次确认。"
+		}
+		record := &model.ConfirmationRecord{
+			Token: token, UserID: actor.ID, DeviceID: device.DeviceID,
+			Patch: model.NewJSON(patch), Summary: fmt.Sprintf("已完成安全确认，%s已解锁", device.Name),
+			Explanation: fmt.Sprintf("%s已解锁", device.Name), ExpiresAt: expires, CreatedAt: nowTime,
+		}
+		if err := s.store.CreateConfirmation(ctx, record); err != nil {
+			return nil, true, normalize(err)
+		}
+		return &model.NLCommandResponse{
+			RequestID: requestID, SessionID: session.ID, Status: "confirmation_required",
+			Summary: fmt.Sprintf("需要确认安防操作：解锁%s", device.Name), Explanation: explanation,
+			Parsed: remoteParsed(device, roomNameByID(rooms, device.RoomID), remote.TargetCapability, remote.TargetValue),
+			Confirmation: &model.HighRiskConfirmationPayload{
+				ConfirmationToken: token, RiskLevel: "critical", Title: title, Description: description,
+				AffectedDevices: []string{device.Name}, ExpiresAt: expires.Format(time.RFC3339),
+			},
+		}, true, nil
+
+	case "intent_ready":
+		// shortcut: nl/parse returns one intent today; multi-device plans belong to scene/arbitration endpoints.
+		if len(remote.Intents) == 0 {
+			return nil, false, nil
+		}
+		intent := remote.Intents[0]
+		device, exists := deviceByID[intent.DeviceID]
+		if !exists || strings.TrimSpace(intent.CapabilityKey) == "" {
+			return nil, false, nil
+		}
+		if !auth.CanControlDevice(actor, device.RoomID, s.deviceKind(ctx, &device)) {
+			return nil, false, fmt.Errorf("%w: guest 仅可控制客厅灯与窗帘", ErrForbidden)
+		}
+		if !device.Online {
+			return rejectedNL(requestID, session.ID, "设备离线", fmt.Sprintf("%s当前离线，无法执行指令。", device.Name)), true, nil
+		}
+		if err := s.saveRemoteNLSession(ctx, &session, device.DeviceID, device.RoomID, intent.CapabilityKey, intent.Value, nowTime); err != nil {
+			return nil, true, normalize(err)
+		}
+		patch := map[string]any{intent.CapabilityKey: intent.Value}
+		if err := s.executeNLPatch(ctx, actor, &device, patch, requestID); err != nil {
+			return rejectedNL(requestID, session.ID, "设备执行失败", err.Error()), true, nil
+		}
+		summary := remote.Summary
+		if summary == "" {
+			summary = fmt.Sprintf("已执行：%s %s=%v", device.Name, intent.CapabilityKey, intent.Value)
+		}
+		explanation := remote.Explanation
+		if explanation == "" {
+			explanation = "策略服务已完成意图解析，控制层已校验并执行。"
+		}
+		return &model.NLCommandResponse{
+			RequestID: requestID, SessionID: session.ID, Status: "executed",
+			Summary: summary, Explanation: explanation,
+			Parsed: remoteParsed(device, roomNameByID(rooms, device.RoomID), intent.CapabilityKey, intent.Value),
+		}, true, nil
+	}
+	return nil, false, nil
+}
+
+func (s *Service) saveRemoteNLSession(ctx context.Context, session *model.NLSessionDTO, deviceID, roomID, capability string, value any, nowTime time.Time) error {
+	session.DeviceID = deviceID
+	session.RoomID = roomID
+	session.LastAction = capability
+	session.LastParameter = map[string]any{"capabilityKey": capability, "value": value}
+	session.ExpiresAt = nowTime.Add(nlSessionTTL)
+	return s.store.SaveNLSession(ctx, *session)
+}
+
+func remoteParsed(device model.DeviceDTO, roomName, capability string, value any) *model.ParsedIntent {
+	action := capability
+	if capability == "power" {
+		if powered, ok := value.(bool); ok {
+			if powered {
+				action = "turn_on"
+			} else {
+				action = "turn_off"
+			}
+		}
+	}
+	if capability == "locked" {
+		if locked, ok := value.(bool); ok {
+			if locked {
+				action = "lock"
+			} else {
+				action = "unlock"
+			}
+		}
+	}
+	return &model.ParsedIntent{Room: roomName, Device: device.Name, Action: action, Parameter: value}
+}
+
+func roomNameByID(rooms []model.RoomDTO, roomID string) string {
+	for _, room := range rooms {
+		if room.ID == roomID {
+			return room.Name
+		}
+	}
+	return ""
+}
+
+func strategyState(state map[string]any) map[string]any {
+	out := make(map[string]any, len(state))
+	for key, value := range state {
+		switch typed := value.(type) {
+		case bool, string, float64:
+			out[key] = typed
+		case float32:
+			out[key] = float64(typed)
+		case int:
+			out[key] = float64(typed)
+		case int64:
+			out[key] = float64(typed)
+		case json.Number:
+			out[key] = typed
+		}
+	}
+	return out
 }
 
 func rejectedNL(requestID, sessionID, summary, explanation string) *model.NLCommandResponse {

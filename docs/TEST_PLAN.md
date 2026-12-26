@@ -4,11 +4,11 @@
 
 ## 1. 环境与入口
 
-前置条件：Docker Compose v2、Node.js 22+、Go 1.26+、npm。首次启动会构建镜像并下载依赖。
+前置条件：Docker Compose v2、Node.js 22+、Go 1.26+、npm；本地跑 Python 测试需要 Python 3.10+ 与 `uv`（无 `uv` 时 `check.sh` 在已安装 fastapi/httpx/pytest 的环境下回退 `python3 -m pytest`）。首次启动会构建镜像并下载依赖。
 
 ```sh
 ./start.sh                       # SEED_MODE=demo，复制缺失的 .env
-docker compose ps                # db/api/nginx 应为 healthy，且仅 nginx 有宿主端口映射
+docker compose ps                # db/api/strategy/nginx 应为 healthy，且仅 nginx 有宿主端口映射
 ./scripts/check.sh               # 语法、Go、前端构建、Compose 配置，服务运行时自动跑 e2e
 ```
 
@@ -33,7 +33,8 @@ node scripts/perf-browser.mjs
 
 | 编号 | 验收点 | 自动验证 | 手工复核与判定标准 |
 |---|---|---|---|
-| DEPLOY | 三服务、健康检查、启动依赖、端口、卷、密钥注入 | `docker compose config`；`./start.sh`；`./scripts/check.sh` | `docker compose ps` 中 db/api/nginx 均 healthy；仅 nginx 发布一个宿主端口（默认 8888，可由 `WEB_PORT` 覆盖）；db/api 无 `ports` 映射；`.env` 未提交且 `JWT_SECRET` 可替换 |
+| DEPLOY | 四服务、健康检查、启动依赖、端口、卷、密钥注入 | `docker compose config`；`./start.sh`；`./scripts/check.sh` | `docker compose ps` 中 db/api/strategy/nginx 均 healthy；仅 nginx 发布一个宿主端口（默认 8888，可由 `WEB_PORT` 覆盖）；db/api/strategy 无 `ports` 映射；`.env` 未提交且 `JWT_SECRET` 与 `STRATEGY_SERVICE_TOKEN` 可替换 |
+| STRATEGY | FastAPI 独立封装、内网令牌、健康检查、Go 调用与降级 | `python -m pytest -q`（65 项）；`go test -race ./...` 的 strategyclient/control 测试；`docker compose config` | `strategy` 仅 expose 8000 且无 host ports；设置令牌后无令牌请求 `/internal/*` 返回 401；不配置 LLM Key 仍可启动；停止 strategy 后普通 NL 仍由 Go 本地规则执行 |
 | SEED | `demo` / `blank` 双数据集 | `./start.sh` 与 `./start.sh --blank`（空卷步骤见第 3 节） | demo 有三室户型、设备、场景、环境与建议；blank 无 demo 家具/设备，但管理员可登录并建图 |
 | AUTH | 登录、`/auth/me`、未授权 401 | `node scripts/e2e.mjs`：首页 200、未授权 `/api/floorplan` 401、admin/guest 登录 | 无 token 访问 `/api/*` 返回 401；伪造/损坏 token 同样 401；WebSocket 缺少 token 拒绝连接 |
 | ROLE | admin/member/guest 权限矩阵与隐私裁剪 | `go test -race ./...` 覆盖设备改名不改变类型权限；`node scripts/e2e.mjs` 校验 guest 仅见客厅户型/总览，非客厅历史、状态日志与场景列表 403 | 用 member 登录可控制与触发场景但不可编辑户型/类型/规则/故障注入；guest 仅客厅灯和窗帘可写，3D 与总览不出现主卧/书房 |
@@ -91,6 +92,9 @@ docker compose down -v
 ```sh
 # 静态与单元/集成检查（服务未启动时自动跳过 e2e）
 ./scripts/check.sh
+
+# 仅运行 Python 策略/FastAPI 测试
+uv run --with fastapi --with 'uvicorn[standard]' --with httpx --with pytest python -m pytest -q
 
 # 已启动 demo 服务后的单独端到端
 BASE_URL=http://127.0.0.1:8888 node scripts/e2e.mjs

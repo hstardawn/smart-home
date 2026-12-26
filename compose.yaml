@@ -1,6 +1,28 @@
 name: smart-home
 
 services:
+  strategy:
+    build:
+      context: .
+      dockerfile: strategy_service/Dockerfile
+      args:
+        PIP_INDEX_URL: ${PIP_INDEX_URL:-https://pypi.tuna.tsinghua.edu.cn/simple}
+    restart: unless-stopped
+    environment:
+      STRATEGY_SERVICE_TOKEN: ${STRATEGY_SERVICE_TOKEN:-}
+      SMART_HOME_LLM_API_KEY: ${SMART_HOME_LLM_API_KEY:-}
+      SMART_HOME_LLM_BASE_URL: ${SMART_HOME_LLM_BASE_URL:-https://api.deepseek.com}
+      SMART_HOME_LLM_MODEL: ${SMART_HOME_LLM_MODEL:-deepseek-flash}
+      SMART_HOME_LLM_TIMEOUT_SECONDS: ${SMART_HOME_LLM_TIMEOUT_SECONDS:-2.5}
+    expose:
+      - "8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
   db:
     image: postgres:17-alpine
     restart: unless-stopped
@@ -31,12 +53,17 @@ services:
       SIMULATE_ENV: ${SIMULATE_ENV:-true}
       ENV_SIM_INTERVAL_SECONDS: ${ENV_SIM_INTERVAL_SECONDS:-15}
       CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-}
+      STRATEGY_SERVICE_URL: ${STRATEGY_SERVICE_URL:-http://strategy:8000}
+      STRATEGY_SERVICE_TOKEN: ${STRATEGY_SERVICE_TOKEN:-}
+      STRATEGY_SERVICE_TIMEOUT_MS: ${STRATEGY_SERVICE_TIMEOUT_MS:-3000}
       PORT: "8080"
     expose:
       - "8080"
     depends_on:
       db:
         condition: service_healthy
+      strategy:
+        condition: service_started
     healthcheck:
       test: ["CMD", "/healthcheck", "http://127.0.0.1:8080/healthz"]
       interval: 5s

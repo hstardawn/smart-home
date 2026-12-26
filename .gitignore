@@ -22,3 +22,11 @@ dist-ssr/
 # Logs & test artifacts
 npm-debug.log*
 coverage/
+
+# Python bytecode & test cache
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+.coverage
+htmlcov/

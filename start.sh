@@ -84,6 +84,27 @@ if [[ -z "${JWT_SECRET:-}" ]]; then
   fi
 fi
 
+if [[ -z "${STRATEGY_SERVICE_TOKEN:-}" ]]; then
+  current_strategy_token="$(read_env_value STRATEGY_SERVICE_TOKEN)"
+  if [[ -z "$current_strategy_token" ]]; then
+    if command -v openssl >/dev/null 2>&1; then
+      generated_strategy_token="$(openssl rand -hex 32)"
+    else
+      generated_strategy_token="$(dd if=/dev/urandom bs=32 count=1 2>/dev/null | base64 | tr -d '\n')"
+    fi
+    tmp_env="$(mktemp "${TMPDIR:-/tmp}/smart-home-env.XXXXXX")"
+    awk -v secret="$generated_strategy_token" '
+      BEGIN { replaced = 0 }
+      /^[[:space:]]*STRATEGY_SERVICE_TOKEN=/ { print "STRATEGY_SERVICE_TOKEN=" secret; replaced = 1; next }
+      { print }
+      END { if (!replaced) print "STRATEGY_SERVICE_TOKEN=" secret }
+    ' .env >"$tmp_env"
+    mv "$tmp_env" .env
+    unset generated_strategy_token
+    echo "已在 .env 中生成随机 STRATEGY_SERVICE_TOKEN。"
+  fi
+fi
+
 if [[ "$force_blank" -eq 1 ]]; then
   seed_mode="blank"
 else
@@ -109,9 +130,12 @@ echo "启动服务 (SEED_MODE=$SEED_MODE, Nginx 端口=$WEB_PORT)..."
 if ! docker compose up -d --build --remove-orphans; then
   echo "服务启动失败，输出最近日志：" >&2
   docker compose ps >&2 || true
-  docker compose logs --tail=80 db api nginx >&2 || true
+  docker compose logs --tail=80 strategy db api nginx >&2 || true
   exit 1
 fi
+
+# Nginx resolves upstream names at startup; recreate it when the API container is replaced.
+docker compose up -d --no-deps --force-recreate nginx >/dev/null
 
 wait_for_url() {
   local label="$1" url="$2" timeout_seconds="${3:-180}"
@@ -125,7 +149,7 @@ wait_for_url() {
   done
   echo "等待 $label 超时: $url" >&2
   docker compose ps >&2 || true
-  docker compose logs --tail=80 api nginx >&2 || true
+  docker compose logs --tail=80 strategy api nginx >&2 || true
   return 1
 }
 
@@ -144,7 +168,7 @@ cat <<EOF
 部署完成（SEED_MODE=${seed_mode}）
   唯一入口: ${ENTRY_URL}
   健康检查: ${HEALTH_URL}
-  API / PostgreSQL: 仅在 Compose 内网，不对宿主机暴露端口
+  API / PostgreSQL / FastAPI 策略服务: 仅在 Compose 内网，不对宿主机暴露端口
 
 默认演示账号（若后端种子不同，请用环境变量覆盖）
   管理员: $admin_user / $admin_password

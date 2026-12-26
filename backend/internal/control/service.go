@@ -111,6 +111,7 @@ type Service struct {
 	simUpdatedAt string
 	simWorkerCtx context.Context
 	simCancel    context.CancelFunc
+	remoteNL     RemoteNLStrategy
 }
 
 func New(store Store, broadcast BroadcastFunc) *Service {
