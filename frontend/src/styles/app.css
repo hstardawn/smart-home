@@ -2142,34 +2142,36 @@ input[type='range'].smooth-range:hover::-webkit-slider-thumb {
   color: var(--text-secondary);
 }
 
-.device-row {
-  position: relative;
+.row-edit-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex-shrink: 0;
 }
 
 .row-action-btn {
-  position: absolute;
-  top: 50%;
-  right: 6px;
-  transform: translateY(-50%);
   width: 24px;
   height: 24px;
   padding: 0;
   opacity: 0;
   pointer-events: none;
   background: var(--bg-card);
-  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.12);
-  transition: opacity 0.15s ease;
-  z-index: 2;
-}
-
-.row-action-btn + .row-action-btn {
-  right: 32px;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.1);
+  transition: opacity 0.15s ease, background-color 0.15s ease;
 }
 
 .device-row:hover .row-action-btn,
-.device-row:focus-within .row-action-btn {
+.device-row:focus-within .row-action-btn,
+.device-row.selected .row-action-btn {
   opacity: 1;
   pointer-events: auto;
+}
+
+@media (hover: none) {
+  .row-action-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 
 .row-permission-chip {

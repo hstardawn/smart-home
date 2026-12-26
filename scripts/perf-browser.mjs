@@ -191,6 +191,16 @@ try {
 
   await gotoNavigationView(page, '3D 空间');
   await page.waitForSelector('canvas', { timeout: 10000 });
+  const livingRow = page.locator('.device-row').filter({ hasText: '客厅主灯' }).first();
+  assert.ok(await livingRow.isVisible().catch(() => false), '空间侧栏应显示客厅主灯行');
+  await livingRow.hover();
+  const switchBox = await livingRow.locator('.mini-switch').first().boundingBox();
+  const actionsBox = await livingRow.locator('.row-edit-actions').first().boundingBox();
+  assert.ok(switchBox && actionsBox, '设备行应同时显示开关和编辑操作');
+  assert.ok(
+    actionsBox.x >= switchBox.x + switchBox.width - 1,
+    `编辑按钮不应遮挡开关：switch=${JSON.stringify(switchBox)} actions=${JSON.stringify(actionsBox)}`
+  );
   const fps = await verifyFpsDisplay(page);
 
   const exitAccount = await openAccountPopover(page);

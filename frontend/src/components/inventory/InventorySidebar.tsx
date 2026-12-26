@@ -660,7 +660,7 @@ export const InventorySidebar: React.FC = () => {
                   <span className="row-permission-chip" title="当前角色仅可操作客厅灯和窗帘">只读</span>
                 )}
                 {canEdit && (
-                  <>
+                  <div className="row-edit-actions">
                     <button
                       type="button"
                       className="ghost-icon-btn row-action-btn"
@@ -677,7 +677,7 @@ export const InventorySidebar: React.FC = () => {
                     >
                       <Trash2 size={13} />
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
             </div>
