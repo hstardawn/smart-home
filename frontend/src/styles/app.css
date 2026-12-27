@@ -2392,3 +2392,129 @@ input[type='range'].smooth-range:hover::-webkit-slider-thumb {
     padding-top: 10px;
   }
 }
+
+/* ==================== Agent Mode & Rule Preview ==================== */
+.assistant-mode-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--bg-subtle);
+  align-self: flex-start;
+}
+
+.assistant-mode-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 4px 10px;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.assistant-mode-tab.active {
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+}
+
+.agent-rule-preview {
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: var(--bg-subtle);
+  border: 1px solid rgba(76, 126, 176, 0.15);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.agent-rule-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.agent-rule-head svg {
+  color: var(--amber);
+}
+
+.agent-rule-head h4 {
+  margin: 0;
+  font-size: 13px;
+  color: var(--text-primary);
+}
+
+.agent-rule-summary {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+  line-height: 1.45;
+}
+
+.agent-rule-lines {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--text-primary);
+}
+
+.agent-rule-lines li {
+  padding-left: 10px;
+  position: relative;
+  line-height: 1.45;
+}
+
+.agent-rule-lines li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--amber);
+}
+
+.agent-rule-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--danger);
+}
+
+.agent-tool-details {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+}
+
+.agent-tool-details summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.agent-tool-details ul {
+  margin: 5px 0 0;
+  padding-left: 17px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.agent-rule-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}

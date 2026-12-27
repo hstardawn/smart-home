@@ -1739,6 +1739,53 @@ async function main() {
   checkOk(stopSimulation, '暂停环境模拟失败');
   ok('模拟器可开关、周期漂移温湿度/光照，策略与权限边界正确');
 
+  logStep('Agent 工具调用、规则预览与确认执行');
+  const agentNow = new Date();
+  const agentMinute = (agentNow.getUTCHours() * 60 + agentNow.getUTCMinutes() + 37) % 1440;
+  const agentTrigger = `${String(Math.floor(agentMinute / 60)).padStart(2, '0')}:${String(agentMinute % 60).padStart(2, '0')}`;
+  const agentRulesBefore = extractArray((await request('GET', '/api/automations', { token: adminToken })).json, ['automations', 'rules', 'items']) || [];
+  const agentCommand = await request('POST', '/api/agent/command', {
+    token: adminToken,
+    body: { text: `每天 ${agentTrigger} 关闭客厅主灯`, sessionId: `agent-${SUFFIX}` },
+  });
+  checkOk(agentCommand, 'POST /api/agent/command 失败');
+  const agentBody = extractObject(agentCommand.json, ['data', 'result']);
+  check(String(pick(agentBody, ['status']) || '') === 'preview_required', 'Agent 应返回规则预览状态', agentBody);
+  const agentPreview = pick(agentBody, ['preview']);
+  check(isObject(agentPreview) && Boolean(pick(agentPreview, ['previewToken'])), 'Agent 预览应包含 previewToken', agentPreview);
+  const agentToolNames = (Array.isArray(pick(agentPreview, ['toolCalls'])) ? pick(agentPreview, ['toolCalls']) : []).map((call) => String(pick(call, ['name']) || ''));
+  check(agentToolNames.includes('list_devices') && agentToolNames.includes('build_automation_preview'), 'Agent 应调用设备查询与规则预览工具', agentToolNames);
+  const rulesAfterPreview = extractArray((await request('GET', '/api/automations', { token: adminToken })).json, ['automations', 'rules', 'items']) || [];
+  check(rulesAfterPreview.length === agentRulesBefore.length, '确认前不得提前创建规则');
+
+  const guestAgent = await request('POST', '/api/agent/command', {
+    token: guestToken,
+    body: { text: `每天 ${agentTrigger} 关闭客厅主灯`, sessionId: `agent-guest-${SUFFIX}` },
+  });
+  checkOk(guestAgent, '访客调用 Agent 应返回可解析响应');
+  const guestAgentBody = extractObject(guestAgent.json, ['data', 'result']);
+  check(String(pick(guestAgentBody, ['status']) || '') === 'rejected', '访客创建规则预览应被拒绝', guestAgentBody);
+
+  const previewToken = String(pick(agentPreview, ['previewToken']));
+  const agentConfirm = await request('POST', `/api/agent/previews/${encodeURIComponent(previewToken)}/confirm`, {
+    token: adminToken,
+    body: { sessionId: `agent-${SUFFIX}` },
+  });
+  checkOk(agentConfirm, '确认 Agent 规则预览失败');
+  const agentConfirmBody = extractObject(agentConfirm.json, ['data', 'result']);
+  check(String(pick(agentConfirmBody, ['status']) || '') === 'executed', '确认后应创建自动化规则', agentConfirmBody);
+  const createdAgentRule = pick(agentConfirmBody, ['rule']);
+  const agentRuleId = pick(createdAgentRule, ['id', 'ruleId']);
+  check(Boolean(agentRuleId), '确认响应应返回新建规则', createdAgentRule);
+  ownedRuleIds.add(String(agentRuleId));
+  const rulesAfterAgentConfirm = extractArray((await request('GET', '/api/automations', { token: adminToken })).json, ['automations', 'rules', 'items']) || [];
+  check(rulesAfterAgentConfirm.length === agentRulesBefore.length + 1, '确认后规则列表应增加一条');
+  const agentReplay = await request('POST', `/api/agent/previews/${encodeURIComponent(previewToken)}/confirm`, { token: adminToken });
+  checkOk(agentReplay, 'Agent 预览重放应返回可解析响应');
+  const agentReplayBody = extractObject(agentReplay.json, ['data', 'result']);
+  check(String(pick(agentReplayBody, ['status']) || '') === 'rejected', 'Agent 预览令牌只能确认一次', agentReplayBody);
+  ok('Agent 工具调用、规则预览、权限与确认执行通过');
+
   console.log(`\n全部 ${completedSteps} 组端到端验收通过。`);
 }
 

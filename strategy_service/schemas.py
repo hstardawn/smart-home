@@ -37,6 +37,8 @@ class UserContextInput(BaseModel):
 
 class CapabilityInput(BaseModel):
     key: str = Field(min_length=1)
+    label: str = ""
+    unit: str = ""
     writable: bool = True
     value_type: str = Field(default="boolean", alias="type")
     minimum: float | None = Field(default=None, alias="min")
@@ -67,6 +69,7 @@ class DeviceInput(BaseModel):
     device_id: str = Field(min_length=1)
     name: str = Field(min_length=1)
     device_type: str = Field(min_length=1)
+    display_type: str = ""
     room_id: str = Field(min_length=1)
     room_name: str = ""
     online: bool = True
@@ -100,6 +103,20 @@ class NLParseRequest(BaseModel):
     devices: list[DeviceInput] = Field(default_factory=list)
     rooms: list[RoomInput] = Field(default_factory=list)
     context: ConversationContextInput | None = None
+    now: datetime | None = None
+
+
+class AgentContextInput(BaseModel):
+    rooms: list[RoomInput] = Field(default_factory=list)
+    devices: list[DeviceInput] = Field(default_factory=list)
+    config: dict[str, Any] = Field(default_factory=dict)
+
+
+class AgentRunRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=500)
+    session_id: str = Field(min_length=1, max_length=128)
+    user: UserContextInput
+    home: AgentContextInput = Field(default_factory=AgentContextInput)
     now: datetime | None = None
 
 

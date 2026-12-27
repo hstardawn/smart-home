@@ -17,6 +17,7 @@ import {
   SceneExecutionSchema,
   SceneTriggerResponseSchema,
   StrategyConfigSchema,
+  type AgentCommandResponse,
   type AuthLoginResponse,
   type AuthUser,
   type ActivityItem,
@@ -776,6 +777,38 @@ export const apiClient = {
     return fetchJson<NlCommandResponse>('/api/nl/command', {
       method: 'POST',
       body: JSON.stringify({ text, sessionId }),
+    });
+  },
+
+  async submitAgentCommand(text: string, sessionId?: string): Promise<AgentCommandResponse> {
+    if (USE_MOCK_BACKEND) {
+      return {
+        requestId: `agent-mock-${Date.now()}`,
+        sessionId,
+        status: 'clarification_required',
+        summary: 'Mock 模式未启用 Agent',
+        explanation: '请连接真实后端，或关闭 VITE_USE_MOCK 后再使用 Agent。',
+      };
+    }
+    return fetchJson<AgentCommandResponse>('/api/agent/command', {
+      method: 'POST',
+      body: JSON.stringify({ text, sessionId }),
+    });
+  },
+
+  async confirmAgentPreview(previewToken: string, sessionId?: string): Promise<AgentCommandResponse> {
+    if (USE_MOCK_BACKEND) {
+      return {
+        requestId: `agent-confirm-mock-${Date.now()}`,
+        sessionId,
+        status: 'rejected',
+        summary: 'Mock 模式未启用 Agent',
+        explanation: '请连接真实后端后再确认规则预览。',
+      };
+    }
+    return fetchJson<AgentCommandResponse>(`/api/agent/previews/${encodeURIComponent(previewToken)}/confirm`, {
+      method: 'POST',
+      body: JSON.stringify({ sessionId }),
     });
   },
 

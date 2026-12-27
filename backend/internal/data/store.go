@@ -60,6 +60,7 @@ func Migrate(db *gorm.DB) error {
 		&model.OperationLogRecord{},
 		&model.NLSessionRecord{},
 		&model.ConfirmationRecord{},
+		&model.AgentPreviewRecord{},
 	)
 }
 

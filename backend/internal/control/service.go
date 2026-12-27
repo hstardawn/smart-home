@@ -75,6 +75,8 @@ type Store interface {
 	SaveNLSession(context.Context, model.NLSessionDTO) error
 	CreateConfirmation(context.Context, *model.ConfirmationRecord) error
 	ConsumeConfirmation(context.Context, string, uint, time.Time) (*model.ConfirmationRecord, error)
+	CreateAgentPreview(context.Context, *model.AgentPreviewRecord) error
+	ConsumeAgentPreview(context.Context, string, uint, time.Time) (*model.AgentPreviewRecord, error)
 
 	ListHabitSuggestions(context.Context, uint) ([]model.HabitSuggestionRecord, error)
 	FindHabitSuggestion(context.Context, uint, string) (*model.HabitSuggestionRecord, error)
@@ -112,6 +114,7 @@ type Service struct {
 	simWorkerCtx context.Context
 	simCancel    context.CancelFunc
 	remoteNL     RemoteNLStrategy
+	remoteAgent  RemoteAgentStrategy
 }
 
 func New(store Store, broadcast BroadcastFunc) *Service {

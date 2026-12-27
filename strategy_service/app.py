@@ -26,7 +26,9 @@ from strategy.models import (
 from strategy.scene import SceneBindings, SceneContext, ScenePlanner
 from strategy.temperature import ClimateRuntimeState, TemperatureController
 
+from .agent import run_agent
 from .schemas import (
+    AgentRunRequest,
     ArbitrateRequest,
     EnvironmentEvaluateRequest,
     HabitAnalyzeRequest,
@@ -89,7 +91,7 @@ def _serialize_environment_override(item: Any, now: datetime) -> dict[str, Any]:
     }
 
 
-def create_app(engine: StrategyEngine | None = None) -> FastAPI:
+def create_app(engine: StrategyEngine | None = None, agent_llm: Any = None) -> FastAPI:
     app = FastAPI(title="LuminaHome Strategy Service", version="1.0.0")
     state_engine = engine or StrategyEngine()
     dialogue_lock = threading.Lock()
@@ -137,6 +139,10 @@ def create_app(engine: StrategyEngine | None = None) -> FastAPI:
                 now=now,
             )
         return _serialize_dialogue(result)
+
+    @app.post("/internal/v1/agent/run")
+    def run_agent_endpoint(payload: AgentRunRequest) -> dict[str, Any]:
+        return run_agent(payload, llm=agent_llm)
 
     @app.post("/internal/v1/temperature/evaluate")
     def evaluate_temperature(payload: TemperatureEvaluateRequest) -> dict[str, Any]:

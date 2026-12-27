@@ -1,15 +1,17 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUp, Loader2, ShieldAlert, Sparkles } from 'lucide-react';
+import { ArrowUp, Bot, Loader2, ShieldAlert, Sparkles } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useHomeManagementStore } from '../../stores/useHomeManagementStore';
 import { useThemeStore } from '../../stores/useThemeStore';
 import type {
+  AgentCommandResponse,
   HabitSuggestionCard,
   HighRiskConfirmationPayload,
   NlCommandResponse,
 } from '../../types/schema';
 import { toChineseErrorMessage } from '../../utils/error';
+import { formatAgentToolCall } from './agentPreview';
 
 function readSessionId(username: string): string {
   const key = `lumina_nl_session_${username || 'anonymous'}`;
@@ -30,8 +32,11 @@ export const AssistantPanel: React.FC = () => {
   const sessionId = useMemo(() => readSessionId(user?.username ?? 'guest'), [user?.username]);
 
   const [inputText, setInputText] = useState('');
+  const [mode, setMode] = useState<'device' | 'agent'>('device');
   const [submitting, setSubmitting] = useState(false);
   const [nlResult, setNlResult] = useState<NlCommandResponse | null>(null);
+  const [agentResult, setAgentResult] = useState<AgentCommandResponse | null>(null);
+  const [previewBusy, setPreviewBusy] = useState(false);
   const [pendingConfirm, setPendingConfirm] = useState<HighRiskConfirmationPayload | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [suggestions, setSuggestions] = useState<HabitSuggestionCard[]>([]);
@@ -97,13 +102,73 @@ export const AssistantPanel: React.FC = () => {
     }
   };
 
+  const runAgentCommand = async (text: string) => {
+    const trimmed = text.trim();
+    if (!trimmed) return;
+    if (controlsFrozen) {
+      setAgentResult({
+        requestId: `edit-frozen-${Date.now()}`,
+        sessionId,
+        status: 'rejected',
+        summary: '编辑模式中，退出后控制',
+        explanation: '请切回「查看与控制」后再使用 Agent。',
+      });
+      return;
+    }
+    setSubmitting(true);
+    setSuggestionError(null);
+    try {
+      const resp = await apiClient.submitAgentCommand(trimmed, sessionId);
+      setAgentResult(resp);
+      if (resp.status === 'executed') setInputText('');
+    } catch (err) {
+      setAgentResult({
+        requestId: `agent-err-${Date.now()}`,
+        sessionId,
+        status: 'rejected',
+        summary: 'Agent 调用失败',
+        explanation: toChineseErrorMessage(err, '网络连接异常，请稍后再试'),
+      });
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (controlsFrozen) {
       setSuggestionNotice('编辑模式中，退出后控制');
       return;
     }
-    void runNlCommand(inputText);
+    if (mode === 'agent') {
+      void runAgentCommand(inputText);
+    } else {
+      void runNlCommand(inputText);
+    }
+  };
+
+  const handleConfirmAgentPreview = async () => {
+    const preview = agentResult?.preview;
+    if (!preview || controlsFrozen) return;
+    setPreviewBusy(true);
+    try {
+      const resp = await apiClient.confirmAgentPreview(preview.previewToken, sessionId);
+      setAgentResult(resp);
+      if (resp.status === 'executed') {
+        setInputText('');
+        void useHomeManagementStore.getState().loadAutomations();
+      }
+    } catch (err) {
+      setAgentResult({
+        requestId: `agent-confirm-err-${Date.now()}`,
+        sessionId,
+        status: 'rejected',
+        summary: '规则确认失败',
+        explanation: toChineseErrorMessage(err, '确认规则预览失败，请重新生成'),
+      });
+    } finally {
+      setPreviewBusy(false);
+    }
   };
 
   const handleConfirmHighRisk = async () => {
@@ -169,28 +234,50 @@ export const AssistantPanel: React.FC = () => {
           编辑模式中，退出后控制
         </div>
       )}
+      <div className="assistant-mode-tabs" role="tablist" aria-label="助手模式">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'device'}
+          className={`assistant-mode-tab ${mode === 'device' ? 'active' : ''}`}
+          onClick={() => setMode('device')}
+        >
+          设备控制
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === 'agent'}
+          className={`assistant-mode-tab ${mode === 'agent' ? 'active' : ''}`}
+          onClick={() => setMode('agent')}
+        >
+          <Bot size={13} />
+          Agent
+        </button>
+      </div>
+
       <form className="nl-bar" onSubmit={handleSubmit}>
         <input
           type="text"
-          placeholder="把客厅空调调到 26 度..."
+          placeholder={mode === 'agent' ? '每天 22:30 关闭客厅主灯，帮我生成规则...' : '把客厅空调调到 26 度...'}
           value={inputText}
           onChange={(e) => setInputText(e.target.value)}
           disabled={submitting || controlsFrozen}
           title={controlsFrozen ? '编辑模式中，退出后控制' : undefined}
-          aria-label="自然语言家居控制指令"
+          aria-label={mode === 'agent' ? 'Agent 自然语言与规则指令' : '自然语言家居控制指令'}
         />
         <button
           type="submit"
           className="nl-send-btn"
           disabled={submitting || controlsFrozen || !inputText.trim()}
-          title={controlsFrozen ? '编辑模式中，退出后控制' : '发送指令'}
-          aria-label="发送指令"
+          title={controlsFrozen ? '编辑模式中，退出后控制' : mode === 'agent' ? '发送给 Agent' : '发送指令'}
+          aria-label={mode === 'agent' ? '发送给 Agent' : '发送指令'}
         >
           {submitting ? <Loader2 size={15} className="spin" /> : <ArrowUp size={15} />}
         </button>
       </form>
 
-      {nlResult && (
+      {mode === 'device' && nlResult && (
         <div className="nl-feedback-card">
           <div className="nl-feedback-summary">{nlResult.summary}</div>
           <div className="nl-feedback-detail">{nlResult.explanation}</div>
@@ -210,6 +297,72 @@ export const AssistantPanel: React.FC = () => {
                 </button>
               ))}
             </div>
+          )}
+        </div>
+      )}
+
+      {mode === 'agent' && agentResult && agentResult.status === 'preview_required' && agentResult.preview && (
+        <div className="agent-rule-preview">
+          <div className="agent-rule-head">
+            <Bot size={16} />
+            <h4>{agentResult.preview.title}</h4>
+          </div>
+          <p className="agent-rule-summary">{agentResult.preview.summary}</p>
+          <ul className="agent-rule-lines">
+            {agentResult.preview.lines.map((line, index) => (
+              <li key={`${index}-${line}`}>{line}</li>
+            ))}
+          </ul>
+          {agentResult.preview.warnings && agentResult.preview.warnings.length > 0 && (
+            <div className="agent-rule-warnings">
+              {agentResult.preview.warnings.map((warning) => <span key={warning}>{warning}</span>)}
+            </div>
+          )}
+          {agentResult.preview.toolCalls && agentResult.preview.toolCalls.length > 0 && (
+            <details className="agent-tool-details">
+              <summary>已调用 {agentResult.preview.toolCalls.length} 个工具</summary>
+              <ul>
+                {agentResult.preview.toolCalls.map((call, index) => (
+                  <li key={`${index}-${call.name}`}>{formatAgentToolCall(call)}</li>
+                ))}
+              </ul>
+            </details>
+          )}
+          <div className="agent-rule-actions">
+            <button
+              type="button"
+              className="btn-text-subtle"
+              disabled={previewBusy}
+              onClick={() => setAgentResult(null)}
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              className="btn-solid-dark"
+              disabled={previewBusy || controlsFrozen || user?.role !== 'admin'}
+              title={user?.role !== 'admin' ? '仅管理员可创建自动化规则' : undefined}
+              onClick={() => void handleConfirmAgentPreview()}
+            >
+              {previewBusy ? '创建中...' : '确认创建规则'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === 'agent' && agentResult && agentResult.status !== 'preview_required' && (
+        <div className="nl-feedback-card">
+          <div className="nl-feedback-summary">{agentResult.summary}</div>
+          <div className="nl-feedback-detail">{agentResult.explanation}</div>
+          {agentResult.toolCalls && agentResult.toolCalls.length > 0 && (
+            <details className="agent-tool-details">
+              <summary>已调用 {agentResult.toolCalls.length} 个工具</summary>
+              <ul>
+                {agentResult.toolCalls.map((call, index) => (
+                  <li key={`${index}-${call.name}`}>{formatAgentToolCall(call)}</li>
+                ))}
+              </ul>
+            </details>
           )}
         </div>
       )}

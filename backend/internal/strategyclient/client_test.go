@@ -87,3 +87,45 @@ func TestParseNLHonorsTimeoutAndNilClient(t *testing.T) {
 		t.Fatal("nil client must return an error")
 	}
 }
+
+func TestRunAgentPostsHomeContextAndDecodesPreview(t *testing.T) {
+	var got AgentRunRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/internal/v1/agent/run" {
+			t.Fatalf("unexpected path %s", r.URL.Path)
+		}
+		if r.Header.Get("X-Internal-Token") != "agent-secret" {
+			t.Fatalf("missing token header")
+		}
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		_, _ = w.Write([]byte(`{"status":"preview_ready","summary":"ok","preview":{"kind":"automation_rule","title":"预览","summary":"确认","lines":["每天 22:30"],"rule":{"name":"规则"},"toolCalls":[{"name":"list_devices","summary":"1 台"}]}}`))
+	}))
+	defer server.Close()
+
+	client := New(server.URL, "agent-secret", time.Second)
+	response, err := client.RunAgent(context.Background(), AgentRunRequest{
+		Text: "每天22:30关闭客厅主灯", SessionID: "s-agent",
+		User: UserContext{UserID: "1", Role: "admin"},
+		Home: AgentHomeContext{
+			Rooms: []Room{{RoomID: "room-living", Name: "客厅"}},
+			Devices: []Device{{
+				DeviceID: "dev-light-living", Name: "客厅主灯", DeviceType: "light",
+				DisplayType: "智能调光", RoomID: "room-living", RoomName: "客厅", Online: true,
+				Capabilities: []Capability{{Key: "power", Label: "开关", Type: "boolean", Writable: true}},
+				State:        map[string]any{"power": true},
+			}},
+			Config: map[string]any{"summerTargetTemp": 26.0},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if response.Status != "preview_ready" || response.Preview == nil || string(response.Preview.Rule) != `{"name":"规则"}` {
+		t.Fatalf("unexpected agent response: %+v", response)
+	}
+	if got.Home.Devices[0].DisplayType != "智能调光" || got.Home.Config["summerTargetTemp"] != 26.0 || got.Text == "" {
+		t.Fatalf("agent payload not encoded correctly: %+v", got)
+	}
+}

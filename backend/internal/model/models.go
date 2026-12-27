@@ -317,6 +317,56 @@ type ParsedIntent struct {
 	Parameter any    `json:"parameter,omitempty"`
 }
 
+type AgentToolCall struct {
+	Name      string         `json:"name"`
+	Arguments map[string]any `json:"arguments,omitempty"`
+	Summary   string         `json:"summary"`
+}
+
+type AgentRulePreview struct {
+	PreviewToken string            `json:"previewToken,omitempty"`
+	Kind         string            `json:"kind"`
+	Title        string            `json:"title"`
+	Summary      string            `json:"summary"`
+	Lines        []string          `json:"lines"`
+	Rule         AutomationRuleDTO `json:"rule"`
+	ToolCalls    []AgentToolCall   `json:"toolCalls,omitempty"`
+	Warnings     []string          `json:"warnings,omitempty"`
+	ExpiresAt    string            `json:"expiresAt,omitempty"`
+}
+
+type AgentCommandResponse struct {
+	RequestID   string             `json:"requestId"`
+	SessionID   string             `json:"sessionId,omitempty"`
+	Status      string             `json:"status"`
+	Summary     string             `json:"summary"`
+	Explanation string             `json:"explanation"`
+	ToolCalls   []AgentToolCall    `json:"toolCalls,omitempty"`
+	Preview     *AgentRulePreview  `json:"preview,omitempty"`
+	Rule        *AutomationRuleDTO `json:"rule,omitempty"`
+}
+
+type AgentPreviewPayload struct {
+	Title     string            `json:"title"`
+	Summary   string            `json:"summary"`
+	Lines     []string          `json:"lines"`
+	Rule      AutomationRuleDTO `json:"rule"`
+	ToolCalls []AgentToolCall   `json:"toolCalls,omitempty"`
+	Warnings  []string          `json:"warnings,omitempty"`
+}
+
+type AgentPreviewRecord struct {
+	Token      string     `gorm:"primaryKey;size:128"`
+	UserID     uint       `gorm:"index;not null"`
+	Kind       string     `gorm:"size:32;not null"`
+	Payload    JSON       `gorm:"not null"`
+	ExpiresAt  time.Time  `gorm:"index;not null"`
+	ConsumedAt *time.Time `gorm:"index"`
+	CreatedAt  time.Time
+}
+
+func (AgentPreviewRecord) TableName() string { return "agent_previews" }
+
 // ---------- E4 habits / automations ----------
 
 type HabitSuggestionCard struct {

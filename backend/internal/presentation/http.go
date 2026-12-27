@@ -211,6 +211,7 @@ func NewRouter(svc *control.Service, hub *Hub, authService *auth.Service) *gin.E
 	registerAutomationRoutes(api, svc, authService)
 	registerNLRoutes(api, svc)
 	registerButlerRoutes(api, svc)
+	registerAgentRoutes(api, svc)
 	return r
 }
 
@@ -592,6 +593,10 @@ func auditMiddleware(svc *control.Service) gin.HandlerFunc {
 
 func actionForRoute(method, route string) string {
 	switch {
+	case strings.Contains(route, "/agent/previews/"):
+		return "agent_rule_confirm"
+	case strings.Contains(route, "/agent/command"):
+		return "agent_command"
 	case strings.Contains(route, "/cmd") || strings.Contains(route, "/command"):
 		return "device_command"
 	case strings.Contains(route, "/fault"):

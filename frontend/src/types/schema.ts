@@ -452,6 +452,35 @@ export interface NlCommandResponse {
   confirmation?: HighRiskConfirmationPayload;
 }
 
+export interface AgentToolCall {
+  name: string;
+  arguments?: Record<string, unknown>;
+  summary: string;
+}
+
+export interface AgentRulePreview {
+  previewToken: string;
+  kind: 'automation_rule' | string;
+  title: string;
+  summary: string;
+  lines: string[];
+  rule: AutomationRule;
+  toolCalls?: AgentToolCall[];
+  warnings?: string[];
+  expiresAt?: string;
+}
+
+export interface AgentCommandResponse {
+  requestId: string;
+  sessionId?: string;
+  status: 'preview_required' | 'executed' | 'answered' | 'clarification_required' | 'rejected';
+  summary: string;
+  explanation: string;
+  toolCalls?: AgentToolCall[];
+  preview?: AgentRulePreview;
+  rule?: AutomationRule;
+}
+
 export interface HabitSuggestionCard {
   id: string;
   title: string;

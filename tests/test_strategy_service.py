@@ -285,3 +285,147 @@ def test_dialogue_context_seed_and_confirmation_target():
     assert unlock.json()["targetDeviceId"] == "dev-lock-front"
     assert unlock.json()["targetCapability"] == "locked"
     assert unlock.json()["targetValue"] is False
+
+
+AGENT_DEVICES = [
+    {
+        "device_id": "dev-light-living",
+        "name": "客厅主灯",
+        "device_type": "light",
+        "display_type": "智能调光",
+        "room_id": "room-living",
+        "room_name": "客厅",
+        "online": True,
+        "state": {"power": True, "brightness": 60},
+        "capabilities": [
+            {"key": "power", "label": "开关", "type": "boolean"},
+            {"key": "brightness", "label": "亮度", "unit": "%", "type": "range", "min": 1, "max": 100, "step": 1},
+        ],
+    },
+    {
+        "device_id": "dev-curtain-living",
+        "name": "客厅纱帘",
+        "device_type": "curtain",
+        "display_type": "智能窗帘",
+        "room_id": "room-living",
+        "room_name": "客厅",
+        "online": True,
+        "state": {"openness": 0},
+        "capabilities": [
+            {"key": "openness", "label": "开合度", "unit": "%", "type": "range", "min": 0, "max": 100, "step": 1},
+        ],
+    },
+    {
+        "device_id": "dev-lock-front",
+        "name": "入户门锁",
+        "device_type": "lock",
+        "display_type": "智能门锁",
+        "room_id": "room-living",
+        "room_name": "客厅",
+        "online": True,
+        "state": {"locked": True},
+        "capabilities": [{"key": "locked", "label": "门锁", "type": "boolean"}],
+    },
+]
+
+
+def _agent_payload(text):
+    return {
+        "text": text,
+        "session_id": "agent-session",
+        "user": {"user_id": "1", "role": "admin", "allowed_room_ids": []},
+        "home": {
+            "rooms": [{"room_id": "room-living", "name": "客厅"}],
+            "devices": AGENT_DEVICES,
+            "config": {"summerTargetTemp": 26, "highHumidity": 70},
+        },
+        "now": NOW.isoformat(),
+    }
+
+
+class _FakeAgentLLM:
+    def __init__(self):
+        self.calls = []
+        self.messages_seen = []
+
+    def chat(self, messages, tools):
+        self.calls.append(tools)
+        self.messages_seen.append(messages.copy())
+        if len(self.calls) == 1:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call-1",
+                    "type": "function",
+                    "function": {"name": "list_devices", "arguments": '{"query":"客厅主灯"}'},
+                }],
+            }
+        if len(self.calls) == 2:
+            return {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{
+                    "id": "call-2",
+                    "type": "function",
+                    "function": {
+                        "name": "build_automation_preview",
+                        "arguments": (
+                            '{"device_id":"dev-light-living","capability_key":"power","value":false,'
+                            '"trigger_time":"22:15","days_of_week":"1,2,3,4,5","enabled":true}'
+                        ),
+                    },
+                }],
+            }
+        return {"role": "assistant", "content": "已准备好夜间关闭客厅主灯的规则预览。"}
+
+
+def test_agent_rule_preview_without_llm(monkeypatch):
+    monkeypatch.delenv("SMART_HOME_LLM_API_KEY", raising=False)
+    with TestClient(create_app()) as client:
+        response = client.post("/internal/v1/agent/run", json=_agent_payload("每天晚上 10 点半关闭客厅主灯"))
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "preview_ready"
+    rule = data["preview"]["rule"]
+    assert rule["deviceId"] == "dev-light-living"
+    assert rule["capabilityKey"] == "power"
+    assert rule["value"] is False
+    assert rule["triggerTime"] == "22:30"
+    assert rule["daysOfWeek"] == "1,2,3,4,5,6,7"
+    assert [item["name"] for item in data["toolCalls"]] == ["list_devices", "build_automation_preview"]
+    assert "关闭客厅主灯" in data["preview"]["lines"][2]
+    assert "每天 22:30" in data["preview"]["lines"][0]
+
+
+def test_agent_llm_tool_loop_calls_tools_and_returns_preview():
+    fake = _FakeAgentLLM()
+    with TestClient(create_app(agent_llm=fake)) as client:
+        response = client.post("/internal/v1/agent/run", json=_agent_payload("帮我安排一个夜间关闭主灯的动作"))
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "preview_ready"
+    assert data["preview"]["rule"]["triggerTime"] == "22:15"
+    assert data["preview"]["rule"]["daysOfWeek"] == "1,2,3,4,5"
+    assert [item["name"] for item in data["toolCalls"]] == ["list_devices", "build_automation_preview"]
+    assert len(fake.calls) == 3
+    assert fake.calls[0][0]["function"]["name"] == "get_home_summary"
+    tool_messages = [item for item in fake.messages_seen[-1] if item.get("role") == "tool"]
+    assert len(tool_messages) == 2
+    assert '"deviceId": "dev-light-living"' in tool_messages[0]["content"]
+
+
+def test_agent_rejects_out_of_range_and_auto_unlock(monkeypatch):
+    monkeypatch.delenv("SMART_HOME_LLM_API_KEY", raising=False)
+    with TestClient(create_app()) as client:
+        invalid = client.post("/internal/v1/agent/run", json=_agent_payload("每天 22:00 把客厅主灯亮度调到 200%"))
+        unlock = client.post("/internal/v1/agent/run", json=_agent_payload("每天 23:00 解锁入户门锁"))
+        unknown = client.post("/internal/v1/agent/run", json=_agent_payload("每天 22:00 关闭不存在的设备"))
+    assert invalid.status_code == 200
+    assert invalid.json()["status"] == "rejected"
+    assert "上限" in invalid.json()["explanation"] or "范围" in invalid.json()["explanation"]
+    assert unlock.status_code == 200
+    assert unlock.json()["status"] == "rejected"
+    assert "自动解锁" in unlock.json()["explanation"]
+    assert unknown.status_code == 200
+    assert unknown.json()["status"] == "clarification_required"

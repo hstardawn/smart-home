@@ -42,7 +42,9 @@ func main() {
 		os.Getenv("STRATEGY_SERVICE_TOKEN"),
 		strategyServiceTimeout(),
 	); client != nil {
+		client.SetAgentTimeout(strategyAgentTimeout())
 		service.SetRemoteNLStrategy(client)
+		service.SetRemoteAgent(client)
 		log.Printf("strategy service client enabled")
 	}
 	router := presentation.NewRouter(service, hub, authService)
@@ -82,6 +84,20 @@ func strategyServiceTimeout() time.Duration {
 	milliseconds, err := strconv.Atoi(raw)
 	if err != nil || milliseconds <= 0 {
 		log.Printf("invalid STRATEGY_SERVICE_TIMEOUT_MS=%q, using default %s", raw, fallback)
+		return fallback
+	}
+	return time.Duration(milliseconds) * time.Millisecond
+}
+
+func strategyAgentTimeout() time.Duration {
+	const fallback = 20 * time.Second
+	raw := strings.TrimSpace(os.Getenv("STRATEGY_AGENT_TIMEOUT_MS"))
+	if raw == "" {
+		return fallback
+	}
+	milliseconds, err := strconv.Atoi(raw)
+	if err != nil || milliseconds <= 0 {
+		log.Printf("invalid STRATEGY_AGENT_TIMEOUT_MS=%q, using default %s", raw, fallback)
 		return fallback
 	}
 	return time.Duration(milliseconds) * time.Millisecond
