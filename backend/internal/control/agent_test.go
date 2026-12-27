@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/hstardawn/smart-home/backend/internal/auth"
+	"github.com/hstardawn/smart-home/backend/internal/model"
 	"github.com/hstardawn/smart-home/backend/internal/strategyclient"
 )
 
@@ -182,5 +183,65 @@ func TestAgentUnavailableAndAnswerPassThrough(t *testing.T) {
 	}
 	if answered.Status != "answered" || len(answered.ToolCalls) != 1 || answered.Explanation == "" {
 		t.Fatalf("answer pass-through failed: %+v", answered)
+	}
+}
+
+func TestAgentHomeContextIncludesAllWholeHomeData(t *testing.T) {
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC)
+	env := newSimulationTestEnv(t, func() time.Time { return now })
+	admin := testActor(t, env, "admin")
+	guest := testActor(t, env, "guest")
+	env.addReading(t, model.EnvironmentReadingDTO{
+		RoomID: "room-living", Temperature: 24, Humidity: 55, Illuminance: 120,
+		Presence: true, Occupancy: true, SensorOnline: true, SensorStatus: "online",
+	})
+	adminCtx := auth.WithUser(context.Background(), admin)
+	if _, err := env.svc.CreateAutomation(adminCtx, model.AutomationRuleDTO{
+		UserID: admin.ID, Name: "上下文测试规则", Enabled: true,
+		DeviceID: "dev-light-living", CapabilityKey: "power", Value: false,
+		TriggerTime: "23:58", DaysOfWeek: "1,2,3,4,5,6,7",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := env.store.CreateOperationLog(context.Background(), &model.OperationLogRecord{
+		UserID: admin.ID, DeviceID: "dev-light-living", CapabilityKey: "brightness",
+		Value: model.NewJSON(40), Success: true, CreatedAt: now.Add(-time.Hour),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	stub := &stubRemoteAgent{resp: &strategyclient.AgentRunResponse{
+		Status: "answered", Summary: "全屋状态", Explanation: "ok",
+	}}
+	env.svc.SetRemoteAgent(stub)
+	result, err := env.svc.AgentCommand(auth.WithUser(context.Background(), admin), "家里现在怎么样", "home-context")
+	if err != nil || result.Status != "answered" {
+		t.Fatalf("agent command failed: %+v err=%v", result, err)
+	}
+	home := stub.req.Home
+	if len(home.Rooms) != 3 || len(home.Devices) == 0 || len(home.Furniture) == 0 || len(home.Environment) == 0 {
+		t.Fatalf("basic whole-home context missing: rooms=%d devices=%d furniture=%d env=%d", len(home.Rooms), len(home.Devices), len(home.Furniture), len(home.Environment))
+	}
+	if len(home.Scenes) == 0 || len(home.Automations) == 0 || len(home.Activity) == 0 || len(home.OperationLogs) == 0 {
+		t.Fatalf("extended context missing: scenes=%d automations=%d activity=%d logs=%d", len(home.Scenes), len(home.Automations), len(home.Activity), len(home.OperationLogs))
+	}
+	if home.Dashboard["home"] == nil || home.History["dev-light-living"] == nil || home.Config["summerTargetTemp"] == nil {
+		t.Fatalf("dashboard/history/config missing: dashboard=%v history=%v config=%v", home.Dashboard, home.History, home.Config)
+	}
+
+	stub.resp = &strategyclient.AgentRunResponse{Status: "answered", Summary: "访客状态", Explanation: "ok"}
+	if _, err := env.svc.AgentCommand(auth.WithUser(context.Background(), guest), "家里现在怎么样", "guest-context"); err != nil {
+		t.Fatal(err)
+	}
+	guestHome := stub.req.Home
+	if len(guestHome.Rooms) != 1 || guestHome.Rooms[0].RoomID != "room-living" {
+		t.Fatalf("guest rooms not filtered: %+v", guestHome.Rooms)
+	}
+	if len(guestHome.Scenes) != 0 || len(guestHome.Automations) != 0 {
+		t.Fatalf("guest should not receive scene/automation lists: scenes=%d automations=%d", len(guestHome.Scenes), len(guestHome.Automations))
+	}
+	for _, room := range guestHome.Rooms {
+		if room.RoomID != "room-living" {
+			t.Fatalf("guest leaked room %s", room.RoomID)
+		}
 	}
 }

@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ArrowUp, Bot, Loader2, ShieldAlert, Sparkles } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowUp, Bot, Loader2, Mic, ShieldAlert, Sparkles } from 'lucide-react';
 import { apiClient } from '../../services/apiClient';
 import { useAuthStore } from '../../stores/useAuthStore';
 import { useHomeManagementStore } from '../../stores/useHomeManagementStore';
@@ -12,6 +12,12 @@ import type {
 } from '../../types/schema';
 import { toChineseErrorMessage } from '../../utils/error';
 import { formatAgentToolCall } from './agentPreview';
+import {
+  extractSpeechTranscript,
+  resolveSpeechRecognitionCtor,
+  speechErrorMessage,
+  type SpeechRecognitionLike,
+} from './speechRecognition';
 
 function readSessionId(username: string): string {
   const key = `lumina_nl_session_${username || 'anonymous'}`;
@@ -44,6 +50,9 @@ export const AssistantPanel: React.FC = () => {
   const [suggestionError, setSuggestionError] = useState<string | null>(null);
   const [mining, setMining] = useState(false);
   const [suggestionActionBusy, setSuggestionActionBusy] = useState(false);
+  const [listening, setListening] = useState(false);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const refreshSuggestions = useCallback(async () => {
     try {
@@ -56,6 +65,11 @@ export const AssistantPanel: React.FC = () => {
   useEffect(() => {
     void refreshSuggestions();
   }, [refreshSuggestions]);
+
+  useEffect(() => () => {
+    recognitionRef.current?.abort();
+    recognitionRef.current = null;
+  }, []);
 
   useEffect(() => {
     if (!pendingConfirm) return;
@@ -131,6 +145,49 @@ export const AssistantPanel: React.FC = () => {
       });
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const toggleVoiceInput = () => {
+    if (controlsFrozen) {
+      setVoiceNotice('编辑模式中，退出后使用语音');
+      return;
+    }
+    if (listening) {
+      recognitionRef.current?.stop();
+      return;
+    }
+    const Recognition = resolveSpeechRecognitionCtor();
+    if (!Recognition) {
+      setVoiceNotice('当前浏览器不支持语音识别，请使用 Chrome 或 Edge');
+      return;
+    }
+    setVoiceNotice(null);
+    const recognition = new Recognition();
+    recognition.lang = 'zh-CN';
+    recognition.interimResults = true;
+    recognition.continuous = false;
+    recognition.maxAlternatives = 1;
+    recognition.onstart = () => setListening(true);
+    recognition.onresult = (event) => {
+      const transcript = extractSpeechTranscript(event);
+      if (transcript) setInputText(transcript);
+    };
+    recognition.onerror = (event) => {
+      setListening(false);
+      setVoiceNotice(speechErrorMessage(event.error));
+    };
+    recognition.onend = () => {
+      setListening(false);
+      if (recognitionRef.current === recognition) recognitionRef.current = null;
+    };
+    recognitionRef.current = recognition;
+    try {
+      recognition.start();
+    } catch {
+      setListening(false);
+      recognitionRef.current = null;
+      setVoiceNotice('语音识别未能启动，请稍后重试');
     }
   };
 
@@ -267,6 +324,17 @@ export const AssistantPanel: React.FC = () => {
           aria-label={mode === 'agent' ? 'Agent 自然语言与规则指令' : '自然语言家居控制指令'}
         />
         <button
+          type="button"
+          className={`nl-mic-btn ${listening ? 'listening' : ''}`}
+          disabled={submitting || controlsFrozen}
+          onClick={toggleVoiceInput}
+          title={controlsFrozen ? '编辑模式中，退出后控制' : listening ? '停止语音识别' : '语音转文字'}
+          aria-label={listening ? '停止语音识别' : '语音转文字'}
+          aria-pressed={listening}
+        >
+          <Mic size={15} />
+        </button>
+        <button
           type="submit"
           className="nl-send-btn"
           disabled={submitting || controlsFrozen || !inputText.trim()}
@@ -276,6 +344,12 @@ export const AssistantPanel: React.FC = () => {
           {submitting ? <Loader2 size={15} className="spin" /> : <ArrowUp size={15} />}
         </button>
       </form>
+
+      {voiceNotice && (
+        <div className="voice-feedback" role="status">
+          {voiceNotice}
+        </div>
+      )}
 
       {mode === 'device' && nlResult && (
         <div className="nl-feedback-card">

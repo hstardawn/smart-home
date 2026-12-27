@@ -16,7 +16,7 @@
 
 Go 1.26 + Gin + GORM + GORM Gen + PostgreSQL 17 + WebSocket。参考 Argo 项目：`cmd/server` 仅作为 composition root，`cmd/gen` 只生成查询代码，内部按 `auth/model/data/device/control/strategy/presentation` 分层，依赖只向下流动。
 
-独立策略侧车使用 Python 3.11 + FastAPI，承载 `c-strategy` 的纯策略包 `strategy/`，封装在 `strategy_service/` 中。它只进行策略计算和自然语言解析，不持有数据库、JWT、设备驱动、命令幂等或 WebSocket；所有最终设备写入仍回到 Go 控制层。
+独立策略侧车使用 Python 3.11 + FastAPI，承载 `c-strategy` 的纯策略包 `strategy/` 与 Agent 编排 `strategy_service/agent.py`。它只进行策略计算、自然语言解析和全屋工具编排，不持有数据库、JWT、设备驱动、命令幂等或 WebSocket；所有最终设备写入仍回到 Go 控制层。
 
 ```text
 React/AntD/R3F
@@ -31,7 +31,8 @@ Go Gin presentation（auth / REST / WS Hub）
       ├─▶ strategy（Go 本地规则：首选与快速降级）
       ├─▶ strategyclient ──内网 HTTP / X-Internal-Token──▶ FastAPI strategy:8000
       │                                                     ├─▶ c-strategy（NL / 温控 / 仲裁 / 环境 / 习惯 / 场景）
-      │                                                     └─▶ 可选 HTTPS LLM（2.5s 超时）
+      │                                                     ├─▶ Agent 工具编排（19 个全屋工具 + 规则预览）
+      │                                                     └─▶ 可选 HTTPS LLM（工具调用 / 2.5–6s 超时）
       └─▶ data（GORM Gen 查询 / 事务） ──▶ PostgreSQL 17
 ```
 
@@ -42,7 +43,16 @@ Go Gin presentation（auth / REST / WS Hub）
 - 内部鉴权：`STRATEGY_SERVICE_TOKEN` 非空时，`/internal/*` 必须携带 `X-Internal-Token`（常量时间比较），`/healthz` 保持公开供 Compose 健康检查。
 - 多轮对话：Go 的 `nl_sessions` 是权威上下文；调用 FastAPI 时同步 `device_id/capability/value`，返回的确认请求带 `targetDeviceId/targetCapability/targetValue`，由 Go 签发 60 秒单次确认令牌。
 - 降级策略：Go 本地规则先解析；明确的参数越界/步进错误直接由 Go 返回精确中文提示；本地未识别的表达才调用 FastAPI。仅 `intent_ready`、`ambiguous`、`confirmation_required` 会被控制层接收，再走 Go 权限、能力、值域、幂等、审计与事务后广播。FastAPI 超时、不可达、非 2xx、格式错误或返回 rejected 时回退 Go 本地拒绝结果。
-- 可选外部模型：只有 FastAPI 通过 HTTPS 调用 Chat Completions（默认 DeepSeek `https://api.deepseek.com` / `deepseek-flash`，2.5 秒超时），不跟随 HTTPS 重定向；未设置 `SMART_HOME_LLM_API_KEY` 时不发起外部请求。
+- 可选外部模型：只有 FastAPI 通过 HTTPS 调用 Chat Completions（默认 DeepSeek `https://api.deepseek.com` / `deepseek-flash`，2.5 秒自然语言解析超时、6 秒 Agent 单步模型超时），不跟随 HTTPS 重定向；未设置 `SMART_HOME_LLM_API_KEY` 时不发起外部请求。
+
+### Agent 全屋工具编排与 STT
+
+- 入口：`POST /api/agent/command` 调用 FastAPI `POST /internal/v1/agent/run`。Go 每次请求构造按角色裁剪的 `HomeContext`，包含可见房间、家具、设备状态与手动接管、24 小时历史、环境读数、策略配置、场景、自动化规则、习惯建议、最近活动、操作日志和仪表盘摘要。
+- 工具面：`get_home_summary`、`list_rooms`、`list_furniture`、`list_devices`、`get_device_state`、`get_device_history`、`get_environment`、`get_strategy_config`、`list_scenes`、`list_automations`、`list_habit_suggestions`、`get_recent_activity`、`analyze_habits`、`get_manual_overrides`、`evaluate_temperature`、`evaluate_environment`、`plan_scene`、`arbitrate_intents`、`build_automation_preview`。
+- 调度：确定性规则规划优先识别“每天/工作日/周末 + 时间 + 设备动作”，无外部模型时也能调用工具生成规则预览；其余开放式问题在配置 `SMART_HOME_LLM_API_KEY` 后进入最多 4 步的 OpenAI-compatible 工具调用循环，失败时回退无模型的整屋查询规划。
+- 写操作边界：Python 只生成规则预览，Go 校验后写入 `agent_previews` 表并签发 5 分钟单次 `previewToken`。`POST /api/agent/previews/:token/confirm` 绑定当前管理员，重新验证设备能力、步进和值域后调用 `CreateAutomation`。重复确认、过期、越权或自动解锁门锁规则都会被拒绝。
+- 权限裁剪：访客只收到授权客厅的房间、设备和环境数据，不接收场景/自动化列表，门锁历史被跳过；非管理员无法生成或确认规则预览。
+- STT：前端助手输入框使用浏览器原生 `SpeechRecognition` / `webkitSpeechRecognition`（`zh-CN`、interim results），把语音转写写入输入框，用户可编辑后再发送；权限拒绝、无语音、网络和不支持浏览器会显示中文提示。不新增后端 API Key 或音频上传依赖。
 
 策略层只输出 `DeviceIntent`/`CommandPlan`，不能直接写数据库或调用驱动；设备层不感知用户、房间和策略；状态变更在事务提交后由控制层发布事件。WebSocket 协议为“快照 + 增量 + 单调 stateVersion”，重连时先缓冲增量再拉取快照，丢弃旧版本并重放新版本。
 
@@ -122,7 +132,7 @@ Go Gin presentation（auth / REST / WS Hub）
 - Nginx 开启 gzip、静态资源缓存、安全头与单一代理入口，`/ws/` 关闭访问日志以避免查询串令牌落盘。
 - 50 件家具压力开关只在管理员 `?debug=1` 出现，用于前端 FPS 观测，命令校验和状态更新目标 ≤1s。
 - 所有敏感值走环境变量，`.env.example` 只放占位值。Nginx 同源代理 `/healthz`、`/api` 和 `/ws`。
-- 测试层次：Go 60 个单元/集成测试（含竞态）、Python 65 项 FastAPI/策略测试、Vitest 47 项、18 组 Node 端到端 API/WS、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 / 1024×768 检查。
+- 测试层次：Go 65 个单元/集成测试（含竞态）、Python 72 项 FastAPI/策略/Agent 测试、Vitest 52 项、19 组 Node 端到端 API/WS、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 / 1024×768 检查。
 
 ## 7. 数据库 ER 图
 

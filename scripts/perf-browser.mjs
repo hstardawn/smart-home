@@ -210,6 +210,30 @@ try {
   await page.keyboard.press('Escape');
   await page.waitForTimeout(300);
 
+  const agentTab = page.getByRole('tab', { name: /Agent/ }).first();
+  assert.ok(await agentTab.isVisible().catch(() => false), '助手区域应提供 Agent 模式入口');
+  const micButton = page.getByRole('button', { name: '语音转文字' }).first();
+  assert.ok(await micButton.isVisible().catch(() => false), '助手输入框应提供语音转文字按钮');
+  await agentTab.click();
+  const agentInput = page.getByLabel('Agent 自然语言与规则指令');
+  await agentInput.fill('每天 22:30 关闭客厅主灯');
+  await page.getByRole('button', { name: '发送给 Agent' }).click();
+  const rulePreview = page.locator('.agent-rule-preview').first();
+  await rulePreview.waitFor({ state: 'visible', timeout: 15000 });
+  const previewText = await rulePreview.innerText();
+  assert.match(previewText, /自动化规则预览|关闭客厅主灯|工具/, 'Agent 应展示规则预览与工具调用信息');
+  await rulePreview.getByRole('button', { name: '取消' }).click();
+  await agentInput.fill('家里现在怎么样');
+  await page.getByRole('button', { name: '发送给 Agent' }).click();
+  await page.waitForFunction(
+    () => document.body.innerText.includes('全屋当前状态'),
+    null,
+    { timeout: 15000 }
+  );
+  const agentAnswerText = await page.locator('.nl-feedback-card').first().innerText();
+  assert.match(agentAnswerText, /房间\s*\d+|设备\s*\d+/, 'Agent 全屋查询应返回汇总结果');
+  await page.getByRole('tab', { name: '设备控制' }).click();
+
   await toggleLivingLight(page);
   await activateHomeScene(page);
 
@@ -240,7 +264,7 @@ try {
   assert.equal(compactWidth.width, 1024, '紧凑验收视口宽度应为 1024');
   assert.ok(compactWidth.scrollWidth <= compactWidth.width + 2, `1024×768 页面不应出现横向溢出，scrollWidth=${compactWidth.scrollWidth}`);
 
-  console.log(`浏览器验收通过：1366×768 与 1024×768 无横向溢出，默认/调试模式隔离、全屋总览、50 件家具开关、帧率显示（约 ${fps.displayedFps} FPS）、设备控制、场景、环境模拟与场景生成器正常。`);
+  console.log(`浏览器验收通过：1366×768 与 1024×768 无横向溢出，默认/调试模式隔离、Agent 预览/全屋查询与 STT 入口、全屋总览、50 件家具开关、帧率显示（约 ${fps.displayedFps} FPS）、设备控制、场景、环境模拟与场景生成器正常。`);
 } catch (error) {
   if (browser === undefined && /Executable doesn't exist|browserType\.launch/.test(String(error?.message))) {
     console.log(`本地 Playwright 已安装但无法启动 Chromium，跳过浏览器性能验收：${error.message}`);

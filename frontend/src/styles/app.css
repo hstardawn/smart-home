@@ -2518,3 +2518,57 @@ input[type='range'].smooth-range:hover::-webkit-slider-thumb {
   gap: 8px;
   margin-top: 2px;
 }
+
+/* ==================== Voice Input (Web Speech STT) ==================== */
+.nl-bar input {
+  padding-right: 72px;
+}
+
+.nl-mic-btn {
+  position: absolute;
+  right: 37px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  transition: color 0.15s ease, background 0.15s ease;
+}
+
+.nl-mic-btn:hover:not(:disabled) {
+  color: var(--text-primary);
+  background: var(--bg-card);
+}
+
+.nl-mic-btn.listening {
+  color: #ffffff;
+  background: var(--danger);
+  animation: voice-pulse 1.2s ease-in-out infinite;
+}
+
+.nl-mic-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.voice-feedback {
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+@keyframes voice-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.35);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(220, 38, 38, 0);
+  }
+}

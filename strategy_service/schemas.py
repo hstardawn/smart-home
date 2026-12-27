@@ -75,6 +75,7 @@ class DeviceInput(BaseModel):
     online: bool = True
     capabilities: list[CapabilityInput] = Field(default_factory=list)
     state: dict[str, CapabilityValue] = Field(default_factory=dict)
+    manual_overrides: list[dict[str, Any]] = Field(default_factory=list)
 
     def to_domain(self, room_names: dict[str, str] | None = None) -> DeviceDescriptor:
         rooms = room_names or {}
@@ -110,6 +111,15 @@ class AgentContextInput(BaseModel):
     rooms: list[RoomInput] = Field(default_factory=list)
     devices: list[DeviceInput] = Field(default_factory=list)
     config: dict[str, Any] = Field(default_factory=dict)
+    furniture: list[dict[str, Any]] = Field(default_factory=list)
+    environment: list[dict[str, Any]] = Field(default_factory=list)
+    scenes: list[dict[str, Any]] = Field(default_factory=list)
+    automations: list[dict[str, Any]] = Field(default_factory=list)
+    suggestions: list[dict[str, Any]] = Field(default_factory=list)
+    activity: list[dict[str, Any]] = Field(default_factory=list)
+    operation_logs: list[dict[str, Any]] = Field(default_factory=list)
+    history: dict[str, dict[str, Any]] = Field(default_factory=dict)
+    dashboard: dict[str, Any] = Field(default_factory=dict)
 
 
 class AgentRunRequest(BaseModel):

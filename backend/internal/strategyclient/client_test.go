@@ -116,7 +116,10 @@ func TestRunAgentPostsHomeContextAndDecodesPreview(t *testing.T) {
 				Capabilities: []Capability{{Key: "power", Label: "开关", Type: "boolean", Writable: true}},
 				State:        map[string]any{"power": true},
 			}},
-			Config: map[string]any{"summerTargetTemp": 26.0},
+			Config:      map[string]any{"summerTargetTemp": 26.0},
+			Environment: []map[string]any{{"roomId": "room-living", "temperature": 24.0}},
+			Dashboard:   map[string]any{"home": map[string]any{"roomCount": 1.0}},
+			History:     map[string]map[string]any{"dev-light-living": {"metricLabel": "亮度"}},
 		},
 	})
 	if err != nil {
@@ -127,5 +130,8 @@ func TestRunAgentPostsHomeContextAndDecodesPreview(t *testing.T) {
 	}
 	if got.Home.Devices[0].DisplayType != "智能调光" || got.Home.Config["summerTargetTemp"] != 26.0 || got.Text == "" {
 		t.Fatalf("agent payload not encoded correctly: %+v", got)
+	}
+	if len(got.Home.Environment) != 1 || got.Home.Dashboard["home"] == nil || got.Home.History["dev-light-living"] == nil {
+		t.Fatalf("expanded whole-home payload missing: %+v", got.Home)
 	}
 }

@@ -5,6 +5,7 @@ describe('agent preview helpers', () => {
   it('maps known tool names to readable Chinese labels', () => {
     expect(formatAgentToolName('list_devices')).toBe('查询设备');
     expect(formatAgentToolName('build_automation_preview')).toBe('校验并生成规则预览');
+    expect(formatAgentToolName('evaluate_temperature')).toBe('温控评估');
     expect(formatAgentToolName('custom_tool')).toBe('custom_tool');
   });
 

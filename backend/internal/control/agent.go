@@ -253,14 +253,135 @@ func (s *Service) buildAgentHomeContext(ctx context.Context, actor model.UserDTO
 			DeviceID: d.DeviceID, Name: d.Name, DeviceType: resolveDeviceKind(d, types),
 			DisplayType: d.DeviceType, RoomID: d.RoomID, RoomName: roomNames[d.RoomID],
 			Online: d.Online, Capabilities: capabilities, State: strategyState(d.State),
+			ManualOverrides: asJSONMaps(d.ManualOverrides),
 		})
 	}
-	configMap := map[string]any{}
-	if cfg, cfgErr := s.config(ctx); cfgErr == nil {
-		raw, _ := json.Marshal(cfg)
-		_ = json.Unmarshal(raw, &configMap)
+	configMap := asJSONMap(s.defaultConfigMap(ctx))
+
+	visibleRooms := make(map[string]bool, len(roomPayload))
+	for _, room := range roomPayload {
+		visibleRooms[room.RoomID] = true
 	}
-	return strategyclient.AgentHomeContext{Rooms: roomPayload, Devices: devices, Config: configMap}, nil
+	furniturePayload := make([]map[string]any, 0)
+	if furniture, decodeErr := decodeFurniture(plan.Furniture); decodeErr == nil {
+		visibleFurniture := make([]model.FurnitureDTO, 0, len(furniture))
+		for _, item := range furniture {
+			if visibleRooms[item.RoomID] {
+				visibleFurniture = append(visibleFurniture, item)
+			}
+		}
+		furniturePayload = asJSONMaps(visibleFurniture)
+	}
+	environmentPayload := make([]map[string]any, 0)
+	if readings, readErr := s.LatestEnvironment(ctx); readErr == nil {
+		visibleReadings := make([]model.EnvironmentReadingDTO, 0, len(readings))
+		for _, reading := range readings {
+			if visibleRooms[reading.RoomID] {
+				visibleReadings = append(visibleReadings, reading)
+			}
+		}
+		environmentPayload = asJSONMaps(visibleReadings)
+	}
+	dashboardPayload := map[string]any{}
+	if summary, summaryErr := s.DashboardSummary(ctx); summaryErr == nil {
+		dashboardPayload = asJSONMap(summary)
+	}
+	scenePayload := []map[string]any{}
+	if actor.Role != auth.RoleGuest {
+		if scenes, sceneErr := s.store.ListScenes(ctx); sceneErr == nil {
+			scenePayload = asJSONMaps(scenes)
+		}
+	}
+	automationPayload := []map[string]any{}
+	if auth.IsAdmin(actor) {
+		if rules, rulesErr := s.store.ListAutomationRules(ctx, nil); rulesErr == nil {
+			automationPayload = asJSONMaps(rules)
+		}
+	}
+	suggestionPayload := make([]map[string]any, 0)
+	if rows, suggestionErr := s.store.ListHabitSuggestions(ctx, actor.ID); suggestionErr == nil {
+		cards := make([]model.HabitSuggestionCard, 0, len(rows))
+		for i := range rows {
+			cards = append(cards, habitCard(&rows[i]))
+		}
+		suggestionPayload = asJSONMaps(cards)
+	}
+	activityPayload := make([]map[string]any, 0)
+	if activity, activityErr := s.Activity(ctx, 20); activityErr == nil {
+		activityPayload = asJSONMaps(activity)
+	}
+	historyPayload := make(map[string]map[string]any)
+	for i := range snap.Devices {
+		d := &snap.Devices[i]
+		if !visibleRooms[d.RoomID] {
+			continue
+		}
+		if actor.Role == auth.RoleGuest && s.deviceKind(ctx, d) == "lock" {
+			continue
+		}
+		if history, historyErr := s.History(ctx, d.DeviceID, "24h"); historyErr == nil {
+			historyPayload[d.DeviceID] = asJSONMap(history)
+		}
+	}
+	operationLogPayload := make([]map[string]any, 0)
+	if logs, logErr := s.store.ListOperationLogs(ctx, actor.ID, s.now().UTC().Add(-30*24*time.Hour)); logErr == nil {
+		operationLogPayload = operationLogMaps(logs)
+	}
+	return strategyclient.AgentHomeContext{
+		Rooms: roomPayload, Devices: devices, Config: configMap,
+		Furniture: furniturePayload, Environment: environmentPayload,
+		Scenes: scenePayload, Automations: automationPayload,
+		Suggestions: suggestionPayload, Activity: activityPayload,
+		OperationLogs: operationLogPayload, History: historyPayload, Dashboard: dashboardPayload,
+	}, nil
+}
+
+func (s *Service) defaultConfigMap(ctx context.Context) any {
+	cfg, err := s.config(ctx)
+	if err != nil {
+		return model.StrategyConfigDTO{}
+	}
+	return cfg
+}
+
+func asJSONMap(value any) map[string]any {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return map[string]any{}
+	}
+	out := map[string]any{}
+	if json.Unmarshal(raw, &out) != nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+func asJSONMaps(value any) []map[string]any {
+	raw, err := json.Marshal(value)
+	if err != nil {
+		return []map[string]any{}
+	}
+	out := []map[string]any{}
+	if json.Unmarshal(raw, &out) != nil {
+		return []map[string]any{}
+	}
+	return out
+}
+
+func operationLogMaps(logs []model.OperationLogRecord) []map[string]any {
+	out := make([]map[string]any, 0, len(logs))
+	for _, log := range logs {
+		var value any
+		if len(log.Value.JSON) > 0 {
+			_ = json.Unmarshal(log.Value.JSON, &value)
+		}
+		out = append(out, map[string]any{
+			"deviceId": log.DeviceID, "deviceName": log.DeviceName,
+			"capabilityKey": log.CapabilityKey, "value": value,
+			"success": log.Success, "createdAt": log.CreatedAt.UTC().Format(time.RFC3339Nano),
+		})
+	}
+	return out
 }
 
 func rejectedAgent(requestID, sessionID, summary, explanation string) *model.AgentCommandResponse {

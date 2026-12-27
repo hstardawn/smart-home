@@ -34,7 +34,9 @@ node scripts/perf-browser.mjs
 | 编号 | 验收点 | 自动验证 | 手工复核与判定标准 |
 |---|---|---|---|
 | DEPLOY | 四服务、健康检查、启动依赖、端口、卷、密钥注入 | `docker compose config`；`./start.sh`；`./scripts/check.sh` | `docker compose ps` 中 db/api/strategy/nginx 均 healthy；仅 nginx 发布一个宿主端口（默认 8888，可由 `WEB_PORT` 覆盖）；db/api/strategy 无 `ports` 映射；`.env` 未提交且 `JWT_SECRET` 与 `STRATEGY_SERVICE_TOKEN` 可替换 |
-| STRATEGY | FastAPI 独立封装、内网令牌、健康检查、Go 调用与降级 | `python -m pytest -q`（65 项）；`go test -race ./...` 的 strategyclient/control 测试；`docker compose config` | `strategy` 仅 expose 8000 且无 host ports；设置令牌后无令牌请求 `/internal/*` 返回 401；不配置 LLM Key 仍可启动；停止 strategy 后普通 NL 仍由 Go 本地规则执行 |
+| STRATEGY | FastAPI 独立封装、内网令牌、健康检查、Go 调用与降级 | `python -m pytest -q`（72 项）；`go test -race ./...` 的 strategyclient/control 测试；`docker compose config` | `strategy` 仅 expose 8000 且无 host ports；设置令牌后无令牌请求 `/internal/*` 返回 401；不配置 LLM Key 仍可启动；停止 strategy 后普通 NL 仍由 Go 本地规则执行 |
+| AGENT | 19 个全屋工具、无 LLM 规则规划、可选 LLM 工具循环、规则预览、5 分钟单次确认、角色裁剪、自动解锁阻止 | Python pytest 72 项；`go test -race ./...` 的 agent/strategyclient 测试；`node scripts/e2e.mjs` 第 19 组；`node scripts/perf-browser.mjs` | 打开 3D 空间右侧「Agent」页签；输入“每天 22:30 关闭客厅主灯”出现预览与工具调用，取消不建规则，确认后规则出现且重复确认被拒绝；输入“家里现在怎么样”“客厅为什么这么热”“有哪些场景”返回 answered；guest 不能看自动化规则或生成预览 |
+| STT | 浏览器语音转文字、中文识别、错误提示、与 Agent/设备模式输入框复用 | Vitest：`speechRecognition.test.ts` 3 项；`node scripts/perf-browser.mjs` 校验麦克风按钮可见 | Chrome/Edge 点击麦克风，允许麦克风权限后说话，文本写入输入框且可编辑发送；拒绝权限时出现中文提示；不支持浏览器点击后提示使用 Chrome/Edge |
 | SEED | `demo` / `blank` 双数据集 | `./start.sh` 与 `./start.sh --blank`（空卷步骤见第 3 节） | demo 有三室户型、设备、场景、环境与建议；blank 无 demo 家具/设备，但管理员可登录并建图 |
 | AUTH | 登录、`/auth/me`、未授权 401 | `node scripts/e2e.mjs`：首页 200、未授权 `/api/floorplan` 401、admin/guest 登录 | 无 token 访问 `/api/*` 返回 401；伪造/损坏 token 同样 401；WebSocket 缺少 token 拒绝连接 |
 | ROLE | admin/member/guest 权限矩阵与隐私裁剪 | `go test -race ./...` 覆盖设备改名不改变类型权限；`node scripts/e2e.mjs` 校验 guest 仅见客厅户型/总览，非客厅历史、状态日志与场景列表 403 | 用 member 登录可控制与触发场景但不可编辑户型/类型/规则/故障注入；guest 仅客厅灯和窗帘可写，3D 与总览不出现主卧/书房 |
@@ -47,7 +49,7 @@ node scripts/perf-browser.mjs
 | E3 | 自然语言、歧义、指代、危险确认单次且约 60 秒过期、越界拒绝、离线降级 | `(cd backend && go test -race ./...)` 中含确认过期测试；`node scripts/e2e.mjs` 执行空调 NL、`开灯` 歧义、100℃ 拒绝、门锁确认/重放拒绝 | 在助手依次输入“开灯”选择候选项、“把客厅空调调到 25.5 度”、“解锁入户门锁”并确认；等待超过 60 秒后旧确认应拒绝；不配置 LLM 仍可执行确定性规则 |
 | E4 | 习惯挖掘、覆盖依据、成员隔离、去重、拒绝冷却、采纳生成规则 | `go test -race ./...`；`node scripts/e2e.mjs` 调 `butler/mine`、`accept` 并核对新增规则 | 切换 admin/member 分别挖掘，建议互不可见；相同 pattern 不重复；拒绝后冷却期不再出现；采纳后出现自动化规则，测试脚本会删除自建规则 |
 | HOT | 策略配置热更新、自动化规则 CRUD 与启停 | `node scripts/e2e.mjs` 修改/核对 `manualOverrideMinutes`（或 `lowIlluminance`）并恢复；创建规则、改名/启用、回读 | 修改阈值后无需重启服务即可生效；规则启用状态刷新后保留；删除自建规则后列表恢复 |
-| UX | 四模式工作台、场景模板、保存前预览、默认隐藏调试、fetch/XHR 回退、安全头 | `npm test` 47 项；`node scripts/perf-browser.mjs`；`curl -I` | 默认首页无联调按钮，`?debug=1` 才出现压测；管理中心提供环境模拟与场景模板；坏 `window.fetch` 下登录仍成功 |
+| UX | 四模式工作台、场景模板、保存前预览、默认隐藏调试、fetch/XHR 回退、安全头 | `npm test` 52 项；`node scripts/perf-browser.mjs`；`curl -I` | 默认首页无联调按钮，`?debug=1` 才出现压测；管理中心提供环境模拟与场景模板；坏 `window.fetch` 下登录仍成功 |
 | DASH | 全屋总览、最近活动、设备分类、设备中心、自动化洞察 | `node scripts/e2e.mjs` 校验 summary/activity；`node scripts/perf-browser.mjs` | 总览数据来自真实房间/设备/环境，活动无 `http_*` 原文；设备中心筛选与定位可用 |
 | NFR | 命令 ≤1s、50 家具帧率、1366×768、1024×768、安全头、敏感配置 | `node scripts/e2e.mjs` 校验命令与 WS；`node scripts/perf-browser.mjs`；`go test -race ./...` | DevTools 1366×768 连续操作 10 次，命令到 UI 刷新中位耗时 ≤1s；50 件压测 FPS ≥30；`.env` 未提交且 JWT 密钥随机生成 |
 | CLEAN | 验收不破坏 demo 初始数据 | `node scripts/e2e.mjs` 自动清理并输出清理提示 | 测试后户型家具、设备、类型、规则、环境读数与模拟开关恢复到基线；临时名称/后缀不存在 |

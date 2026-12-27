@@ -1766,6 +1766,42 @@ async function main() {
   const guestAgentBody = extractObject(guestAgent.json, ['data', 'result']);
   check(String(pick(guestAgentBody, ['status']) || '') === 'rejected', '访客创建规则预览应被拒绝', guestAgentBody);
 
+  const agentOverview = await request('POST', '/api/agent/command', {
+    token: adminToken,
+    body: { text: '家里现在怎么样', sessionId: `agent-overview-${SUFFIX}` },
+  });
+  checkOk(agentOverview, 'Agent 全屋总览查询失败');
+  const agentOverviewBody = extractObject(agentOverview.json, ['data', 'result']);
+  check(String(pick(agentOverviewBody, ['status']) || '') === 'answered', 'Agent 全屋总览应返回 answered', agentOverviewBody);
+  const overviewTools = (Array.isArray(pick(agentOverviewBody, ['toolCalls'])) ? pick(agentOverviewBody, ['toolCalls']) : []).map((call) => String(pick(call, ['name']) || ''));
+  check(overviewTools.includes('get_home_summary') && overviewTools.includes('get_environment'), 'Agent 全屋总览应调用汇总与环境工具', overviewTools);
+
+  const agentDiagnosis = await request('POST', '/api/agent/command', {
+    token: adminToken,
+    body: { text: '客厅为什么这么热', sessionId: `agent-diag-${SUFFIX}` },
+  });
+  checkOk(agentDiagnosis, 'Agent 全屋诊断失败');
+  const agentDiagnosisBody = extractObject(agentDiagnosis.json, ['data', 'result']);
+  check(String(pick(agentDiagnosisBody, ['status']) || '') === 'answered' && String(pick(agentDiagnosisBody, ['explanation']) || '').length > 10, 'Agent 诊断应返回带证据的解释', agentDiagnosisBody);
+
+  const agentScenes = await request('POST', '/api/agent/command', {
+    token: adminToken,
+    body: { text: '有哪些场景', sessionId: `agent-scenes-${SUFFIX}` },
+  });
+  checkOk(agentScenes, 'Agent 场景查询失败');
+  const agentScenesBody = extractObject(agentScenes.json, ['data', 'result']);
+  check(String(pick(agentScenesBody, ['status']) || '') === 'answered', 'Agent 场景查询应返回 answered', agentScenesBody);
+  const sceneTools = (Array.isArray(pick(agentScenesBody, ['toolCalls'])) ? pick(agentScenesBody, ['toolCalls']) : []).map((call) => String(pick(call, ['name']) || ''));
+  check(sceneTools.includes('list_scenes'), 'Agent 场景查询应调用场景工具', sceneTools);
+
+  const guestAgentRules = await request('POST', '/api/agent/command', {
+    token: guestToken,
+    body: { text: '有哪些自动化规则', sessionId: `agent-guest-rules-${SUFFIX}` },
+  });
+  checkOk(guestAgentRules, '访客 Agent 规则查询应返回可解析响应');
+  const guestAgentRulesBody = extractObject(guestAgentRules.json, ['data', 'result']);
+  check(String(pick(guestAgentRulesBody, ['status']) || '') === 'rejected', '访客不能读取自动化规则', guestAgentRulesBody);
+
   const previewToken = String(pick(agentPreview, ['previewToken']));
   const agentConfirm = await request('POST', `/api/agent/previews/${encodeURIComponent(previewToken)}/confirm`, {
     token: adminToken,
@@ -1784,7 +1820,7 @@ async function main() {
   checkOk(agentReplay, 'Agent 预览重放应返回可解析响应');
   const agentReplayBody = extractObject(agentReplay.json, ['data', 'result']);
   check(String(pick(agentReplayBody, ['status']) || '') === 'rejected', 'Agent 预览令牌只能确认一次', agentReplayBody);
-  ok('Agent 工具调用、规则预览、权限与确认执行通过');
+  ok('Agent 全屋工具、诊断、规则预览、权限与确认执行通过');
 
   console.log(`\n全部 ${completedSteps} 组端到端验收通过。`);
 }

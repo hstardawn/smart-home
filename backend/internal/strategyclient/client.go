@@ -15,7 +15,7 @@ import (
 
 const (
 	defaultTimeout      = 3 * time.Second
-	defaultAgentTimeout = 20 * time.Second
+	defaultAgentTimeout = 30 * time.Second
 )
 
 type UserContext struct {
@@ -37,15 +37,16 @@ type Capability struct {
 }
 
 type Device struct {
-	DeviceID     string         `json:"device_id"`
-	Name         string         `json:"name"`
-	DeviceType   string         `json:"device_type"`
-	DisplayType  string         `json:"display_type,omitempty"`
-	RoomID       string         `json:"room_id"`
-	RoomName     string         `json:"room_name"`
-	Online       bool           `json:"online"`
-	Capabilities []Capability   `json:"capabilities"`
-	State        map[string]any `json:"state"`
+	DeviceID        string           `json:"device_id"`
+	Name            string           `json:"name"`
+	DeviceType      string           `json:"device_type"`
+	DisplayType     string           `json:"display_type,omitempty"`
+	RoomID          string           `json:"room_id"`
+	RoomName        string           `json:"room_name"`
+	Online          bool             `json:"online"`
+	Capabilities    []Capability     `json:"capabilities"`
+	State           map[string]any   `json:"state"`
+	ManualOverrides []map[string]any `json:"manual_overrides,omitempty"`
 }
 
 type Room struct {
@@ -99,9 +100,18 @@ type NLParseResponse struct {
 }
 
 type AgentHomeContext struct {
-	Rooms   []Room         `json:"rooms"`
-	Devices []Device       `json:"devices"`
-	Config  map[string]any `json:"config,omitempty"`
+	Rooms         []Room                    `json:"rooms"`
+	Devices       []Device                  `json:"devices"`
+	Config        map[string]any            `json:"config,omitempty"`
+	Furniture     []map[string]any          `json:"furniture,omitempty"`
+	Environment   []map[string]any          `json:"environment,omitempty"`
+	Scenes        []map[string]any          `json:"scenes,omitempty"`
+	Automations   []map[string]any          `json:"automations,omitempty"`
+	Suggestions   []map[string]any          `json:"suggestions,omitempty"`
+	Activity      []map[string]any          `json:"activity,omitempty"`
+	OperationLogs []map[string]any          `json:"operation_logs,omitempty"`
+	History       map[string]map[string]any `json:"history,omitempty"`
+	Dashboard     map[string]any            `json:"dashboard,omitempty"`
 }
 
 type AgentRunRequest struct {

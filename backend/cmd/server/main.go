@@ -90,7 +90,7 @@ func strategyServiceTimeout() time.Duration {
 }
 
 func strategyAgentTimeout() time.Duration {
-	const fallback = 20 * time.Second
+	const fallback = 30 * time.Second
 	raw := strings.TrimSpace(os.Getenv("STRATEGY_AGENT_TIMEOUT_MS"))
 	if raw == "" {
 		return fallback

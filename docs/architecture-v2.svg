@@ -57,7 +57,7 @@
       <rect x="806" y="190" width="318" height="38" rx="10" fill="#edf5fe"/>
       <text x="965" y="215" text-anchor="middle">场景 · 自动化 · 环境 · 习惯洞察</text>
       <rect x="1140" y="190" width="360" height="38" rx="10" fill="#edf5fe"/>
-      <text x="1320" y="215" text-anchor="middle">智能管家：自然语言 + 多轮对话 + 二次确认</text>
+      <text x="1320" y="215" text-anchor="middle">智能管家：STT 语音 + 自然语言 + 多轮对话</text>
     </g>
   </g>
 
@@ -143,8 +143,9 @@
       <text x="1250" y="582">跨日期覆盖率习惯挖掘</text>
     </g>
 
-    <text x="990" y="622" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="13" fill="#57716d">c-strategy 仅输出标准 DeviceIntent，不持有数据库、JWT 或命令执行权限</text>
-    <text x="990" y="652" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="13" fill="#57716d">/internal/v1/* · X-Internal-Token · 仅 Compose 内网 expose:8000 · 无 host ports</text>
+    <text x="990" y="610" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="13" fill="#57716d">c-strategy 输出标准 DeviceIntent，不持有数据库、JWT 或命令执行权限</text>
+    <text x="990" y="634" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="13" fill="#57716d">Agent 工具编排：全屋查询 · 规则预览 → Go 确认后创建</text>
+    <text x="990" y="656" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="13" fill="#57716d">/internal/v1/* · X-Internal-Token · 仅内网 expose:8000 · 无 host ports</text>
   </g>
 
   <!-- PostgreSQL -->
@@ -168,7 +169,7 @@
   <rect x="64" y="900" width="892" height="86" rx="18" fill="#17324d"/>
   <text x="92" y="930" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="17" font-weight="700" fill="#ffffff">关键约束与降级链路</text>
   <text x="92" y="956" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="14" fill="#cfe0f1">① 宿主机只暴露 Nginx :8888；API / DB / FastAPI 均只在 Compose 内网 ② 设备写入、权限、幂等、审计始终由 Go 控制层完成</text>
-  <text x="92" y="976" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="14" fill="#cfe0f1">③ FastAPI 故障或超时自动降级到 Go 本地规则；未配置 LLM Key 时不发起外部请求 ④ 事务提交后再广播 WebSocket 增量</text>
+  <text x="92" y="976" font-family="PingFang SC,Microsoft YaHei,sans-serif" font-size="14" fill="#cfe0f1">③ FastAPI 超时自动回退本地规则；Agent 规则仅生成预览，确认后由 Go 创建 ④ 事务后广播 WS；STT 由浏览器语音识别</text>
 
   <!-- Optional LLM box -->
   <g filter="url(#shadow)">
