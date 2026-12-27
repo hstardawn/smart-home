@@ -19,6 +19,17 @@ import {
   type SpeechRecognitionLike,
 } from './speechRecognition';
 
+interface AgentExchange {
+  id: string;
+  userText: string;
+  response: AgentCommandResponse;
+}
+
+interface VoiceNotice {
+  text: string;
+  tone: 'info' | 'error';
+}
+
 function readSessionId(username: string): string {
   const key = `lumina_nl_session_${username || 'anonymous'}`;
   try {
@@ -41,8 +52,8 @@ export const AssistantPanel: React.FC = () => {
   const [mode, setMode] = useState<'device' | 'agent'>('device');
   const [submitting, setSubmitting] = useState(false);
   const [nlResult, setNlResult] = useState<NlCommandResponse | null>(null);
-  const [agentResult, setAgentResult] = useState<AgentCommandResponse | null>(null);
-  const [previewBusy, setPreviewBusy] = useState(false);
+  const [agentHistory, setAgentHistory] = useState<AgentExchange[]>([]);
+  const [previewBusyId, setPreviewBusyId] = useState<string | null>(null);
   const [pendingConfirm, setPendingConfirm] = useState<HighRiskConfirmationPayload | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
   const [suggestions, setSuggestions] = useState<HabitSuggestionCard[]>([]);
@@ -51,7 +62,7 @@ export const AssistantPanel: React.FC = () => {
   const [mining, setMining] = useState(false);
   const [suggestionActionBusy, setSuggestionActionBusy] = useState(false);
   const [listening, setListening] = useState(false);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [voiceNotice, setVoiceNotice] = useState<VoiceNotice | null>(null);
   const recognitionRef = useRef<SpeechRecognitionLike | null>(null);
 
   const refreshSuggestions = useCallback(async () => {
@@ -65,6 +76,10 @@ export const AssistantPanel: React.FC = () => {
   useEffect(() => {
     void refreshSuggestions();
   }, [refreshSuggestions]);
+
+  useEffect(() => {
+    setAgentHistory([]);
+  }, [user?.username]);
 
   useEffect(() => () => {
     recognitionRef.current?.abort();
@@ -116,11 +131,22 @@ export const AssistantPanel: React.FC = () => {
     }
   };
 
+  const appendAgentExchange = (userText: string, response: AgentCommandResponse) => {
+    const id = `agent-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    setAgentHistory((previous) => [...previous.slice(-7), { id, userText, response }]);
+  };
+
+  const updateAgentExchange = (exchangeId: string, response: AgentCommandResponse) => {
+    setAgentHistory((previous) => previous.map((item) => (
+      item.id === exchangeId ? { ...item, response } : item
+    )));
+  };
+
   const runAgentCommand = async (text: string) => {
     const trimmed = text.trim();
     if (!trimmed) return;
     if (controlsFrozen) {
-      setAgentResult({
+      appendAgentExchange(trimmed, {
         requestId: `edit-frozen-${Date.now()}`,
         sessionId,
         status: 'rejected',
@@ -133,10 +159,12 @@ export const AssistantPanel: React.FC = () => {
     setSuggestionError(null);
     try {
       const resp = await apiClient.submitAgentCommand(trimmed, sessionId);
-      setAgentResult(resp);
-      if (resp.status === 'executed') setInputText('');
+      appendAgentExchange(trimmed, resp);
+      if (resp.status === 'executed' || resp.status === 'preview_required' || resp.status === 'answered') {
+        setInputText('');
+      }
     } catch (err) {
-      setAgentResult({
+      appendAgentExchange(trimmed, {
         requestId: `agent-err-${Date.now()}`,
         sessionId,
         status: 'rejected',
@@ -150,7 +178,7 @@ export const AssistantPanel: React.FC = () => {
 
   const toggleVoiceInput = () => {
     if (controlsFrozen) {
-      setVoiceNotice('编辑模式中，退出后使用语音');
+      setVoiceNotice({ text: '编辑模式中，退出后使用语音', tone: 'error' });
       return;
     }
     if (listening) {
@@ -159,7 +187,7 @@ export const AssistantPanel: React.FC = () => {
     }
     const Recognition = resolveSpeechRecognitionCtor();
     if (!Recognition) {
-      setVoiceNotice('当前浏览器不支持语音识别，请使用 Chrome 或 Edge');
+      setVoiceNotice({ text: '当前浏览器不支持语音识别，请使用 Chrome 或 Edge', tone: 'error' });
       return;
     }
     setVoiceNotice(null);
@@ -168,17 +196,25 @@ export const AssistantPanel: React.FC = () => {
     recognition.interimResults = true;
     recognition.continuous = false;
     recognition.maxAlternatives = 1;
-    recognition.onstart = () => setListening(true);
+    recognition.onstart = () => {
+      setListening(true);
+      setVoiceNotice({ text: '正在聆听，请说话...', tone: 'info' });
+    };
     recognition.onresult = (event) => {
       const transcript = extractSpeechTranscript(event);
       if (transcript) setInputText(transcript);
+      const last = event.results[event.results.length - 1];
+      if (last?.isFinal) {
+        setVoiceNotice({ text: '语音已识别，可编辑后发送', tone: 'info' });
+      }
     };
     recognition.onerror = (event) => {
       setListening(false);
-      setVoiceNotice(speechErrorMessage(event.error));
+      setVoiceNotice({ text: speechErrorMessage(event.error), tone: 'error' });
     };
     recognition.onend = () => {
       setListening(false);
+      setVoiceNotice((current) => (current?.text === '正在聆听，请说话...' ? null : current));
       if (recognitionRef.current === recognition) recognitionRef.current = null;
     };
     recognitionRef.current = recognition;
@@ -187,7 +223,7 @@ export const AssistantPanel: React.FC = () => {
     } catch {
       setListening(false);
       recognitionRef.current = null;
-      setVoiceNotice('语音识别未能启动，请稍后重试');
+      setVoiceNotice({ text: '语音识别未能启动，请稍后重试', tone: 'error' });
     }
   };
 
@@ -197,6 +233,8 @@ export const AssistantPanel: React.FC = () => {
       setSuggestionNotice('编辑模式中，退出后控制');
       return;
     }
+    recognitionRef.current?.stop();
+    setVoiceNotice(null);
     if (mode === 'agent') {
       void runAgentCommand(inputText);
     } else {
@@ -204,19 +242,20 @@ export const AssistantPanel: React.FC = () => {
     }
   };
 
-  const handleConfirmAgentPreview = async () => {
-    const preview = agentResult?.preview;
+  const handleConfirmAgentPreview = async (exchangeId: string) => {
+    const exchange = agentHistory.find((item) => item.id === exchangeId);
+    const preview = exchange?.response.preview;
     if (!preview || controlsFrozen) return;
-    setPreviewBusy(true);
+    setPreviewBusyId(exchangeId);
     try {
       const resp = await apiClient.confirmAgentPreview(preview.previewToken, sessionId);
-      setAgentResult(resp);
+      updateAgentExchange(exchangeId, resp);
       if (resp.status === 'executed') {
         setInputText('');
         void useHomeManagementStore.getState().loadAutomations();
       }
     } catch (err) {
-      setAgentResult({
+      updateAgentExchange(exchangeId, {
         requestId: `agent-confirm-err-${Date.now()}`,
         sessionId,
         status: 'rejected',
@@ -224,8 +263,20 @@ export const AssistantPanel: React.FC = () => {
         explanation: toChineseErrorMessage(err, '确认规则预览失败，请重新生成'),
       });
     } finally {
-      setPreviewBusy(false);
+      setPreviewBusyId(null);
     }
+  };
+
+  const cancelAgentPreview = (exchangeId: string) => {
+    setAgentHistory((previous) => previous.map((item) => {
+      if (item.id !== exchangeId) return item;
+      const next = { ...item.response };
+      delete next.preview;
+      next.status = 'answered';
+      next.summary = '已取消规则预览';
+      next.explanation = '未创建任何规则。';
+      return { ...item, response: next };
+    }));
   };
 
   const handleConfirmHighRisk = async () => {
@@ -318,7 +369,10 @@ export const AssistantPanel: React.FC = () => {
           type="text"
           placeholder={mode === 'agent' ? '每天 22:30 关闭客厅主灯，帮我生成规则...' : '把客厅空调调到 26 度...'}
           value={inputText}
-          onChange={(e) => setInputText(e.target.value)}
+          onChange={(e) => {
+            setInputText(e.target.value);
+            setVoiceNotice((current) => (current?.tone === 'info' ? null : current));
+          }}
           disabled={submitting || controlsFrozen}
           title={controlsFrozen ? '编辑模式中，退出后控制' : undefined}
           aria-label={mode === 'agent' ? 'Agent 自然语言与规则指令' : '自然语言家居控制指令'}
@@ -346,8 +400,8 @@ export const AssistantPanel: React.FC = () => {
       </form>
 
       {voiceNotice && (
-        <div className="voice-feedback" role="status">
-          {voiceNotice}
+        <div className={`voice-feedback ${voiceNotice.tone === 'error' ? 'error' : 'info'}`} role="status">
+          {voiceNotice.text}
         </div>
       )}
 
@@ -375,69 +429,91 @@ export const AssistantPanel: React.FC = () => {
         </div>
       )}
 
-      {mode === 'agent' && agentResult && agentResult.status === 'preview_required' && agentResult.preview && (
-        <div className="agent-rule-preview">
-          <div className="agent-rule-head">
-            <Bot size={16} />
-            <h4>{agentResult.preview.title}</h4>
-          </div>
-          <p className="agent-rule-summary">{agentResult.preview.summary}</p>
-          <ul className="agent-rule-lines">
-            {agentResult.preview.lines.map((line, index) => (
-              <li key={`${index}-${line}`}>{line}</li>
-            ))}
-          </ul>
-          {agentResult.preview.warnings && agentResult.preview.warnings.length > 0 && (
-            <div className="agent-rule-warnings">
-              {agentResult.preview.warnings.map((warning) => <span key={warning}>{warning}</span>)}
-            </div>
-          )}
-          {agentResult.preview.toolCalls && agentResult.preview.toolCalls.length > 0 && (
-            <details className="agent-tool-details">
-              <summary>已调用 {agentResult.preview.toolCalls.length} 个工具</summary>
-              <ul>
-                {agentResult.preview.toolCalls.map((call, index) => (
-                  <li key={`${index}-${call.name}`}>{formatAgentToolCall(call)}</li>
-                ))}
-              </ul>
-            </details>
-          )}
-          <div className="agent-rule-actions">
-            <button
-              type="button"
-              className="btn-text-subtle"
-              disabled={previewBusy}
-              onClick={() => setAgentResult(null)}
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn-solid-dark"
-              disabled={previewBusy || controlsFrozen || user?.role !== 'admin'}
-              title={user?.role !== 'admin' ? '仅管理员可创建自动化规则' : undefined}
-              onClick={() => void handleConfirmAgentPreview()}
-            >
-              {previewBusy ? '创建中...' : '确认创建规则'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {mode === 'agent' && agentResult && agentResult.status !== 'preview_required' && (
-        <div className="nl-feedback-card">
-          <div className="nl-feedback-summary">{agentResult.summary}</div>
-          <div className="nl-feedback-detail">{agentResult.explanation}</div>
-          {agentResult.toolCalls && agentResult.toolCalls.length > 0 && (
-            <details className="agent-tool-details">
-              <summary>已调用 {agentResult.toolCalls.length} 个工具</summary>
-              <ul>
-                {agentResult.toolCalls.map((call, index) => (
-                  <li key={`${index}-${call.name}`}>{formatAgentToolCall(call)}</li>
-                ))}
-              </ul>
-            </details>
-          )}
+      {mode === 'agent' && agentHistory.length > 0 && (
+        <div className="agent-conversation" aria-live="polite">
+          {agentHistory.map((exchange) => {
+            const response = exchange.response;
+            const preview = response.preview;
+            const previewBusy = previewBusyId === exchange.id;
+            return (
+              <div key={exchange.id} className="agent-exchange">
+                <div className="agent-user-line">
+                  <span className="agent-avatar user-avatar" aria-hidden="true">我</span>
+                  <span className="agent-user-text">{exchange.userText}</span>
+                </div>
+                <div className="agent-assistant-line">
+                  <span className="agent-avatar assistant-avatar" aria-hidden="true">
+                    <Bot size={13} />
+                  </span>
+                  <div className="agent-assistant-content">
+                    {response.status === 'preview_required' && preview ? (
+                      <div className="agent-rule-preview">
+                        <div className="agent-rule-head">
+                          <Bot size={16} />
+                          <h4>{preview.title}</h4>
+                        </div>
+                        <p className="agent-rule-summary">{preview.summary}</p>
+                        <ul className="agent-rule-lines">
+                          {preview.lines.map((line, index) => (
+                            <li key={`${index}-${line}`}>{line}</li>
+                          ))}
+                        </ul>
+                        {preview.warnings && preview.warnings.length > 0 && (
+                          <div className="agent-rule-warnings">
+                            {preview.warnings.map((warning) => <span key={warning}>{warning}</span>)}
+                          </div>
+                        )}
+                        {preview.toolCalls && preview.toolCalls.length > 0 && (
+                          <details className="agent-tool-details">
+                            <summary>已调用 {preview.toolCalls.length} 个工具</summary>
+                            <ul>
+                              {preview.toolCalls.map((call, index) => (
+                                <li key={`${index}-${call.name}`}>{formatAgentToolCall(call)}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                        <div className="agent-rule-actions">
+                          <button
+                            type="button"
+                            className="btn-text-subtle"
+                            disabled={previewBusy}
+                            onClick={() => cancelAgentPreview(exchange.id)}
+                          >
+                            取消
+                          </button>
+                          <button
+                            type="button"
+                            className="btn-solid-dark"
+                            disabled={previewBusy || controlsFrozen || user?.role !== 'admin'}
+                            title={user?.role !== 'admin' ? '仅管理员可创建自动化规则' : undefined}
+                            onClick={() => void handleConfirmAgentPreview(exchange.id)}
+                          >
+                            {previewBusy ? '创建中...' : '确认创建规则'}
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="nl-feedback-card">
+                        <div className="nl-feedback-summary">{response.summary}</div>
+                        <div className="nl-feedback-detail">{response.explanation}</div>
+                        {response.toolCalls && response.toolCalls.length > 0 && (
+                          <details className="agent-tool-details">
+                            <summary>已调用 {response.toolCalls.length} 个工具</summary>
+                            <ul>
+                              {response.toolCalls.map((call, index) => (
+                                <li key={`${index}-${call.name}`}>{formatAgentToolCall(call)}</li>
+                              ))}
+                            </ul>
+                          </details>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

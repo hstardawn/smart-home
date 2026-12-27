@@ -16,7 +16,7 @@
 | DASH | 全屋总览、活动时间线、设备中心、自动化洞察、场景模板与保存前预览 | Go integration + Vitest + browser |
 | UX | 默认隐藏调试工具、`?debug=1` 隔离、1366×768 与 1024×768 无横向溢出、fetch/XHR 回退 | Vitest + browser |
 | WEB | 登录、3D/2D、房间聚焦、控制、场景、环境模拟、配置、导入导出、建议采纳在桌面端可用 | Playwright/browser |
-| STRATEGY | 独立 FastAPI 策略侧车、`/internal/v1/*`、`X-Internal-Token`、不发布宿主端口、Go 内网调用、超时/不可达回退、可选 LLM 不阻断 | Python pytest 72 项 + Go strategyclient/control 测试 + Compose config |
+| STRATEGY | 独立 FastAPI 策略侧车、`/internal/v1/*`、`X-Internal-Token`、不发布宿主端口、Go 内网调用、超时/不可达回退、可选 LLM 不阻断 | Python pytest 73 项 + Go strategyclient/control 测试 + Compose config |
 | AGENT | 全屋 19 工具、无 LLM/LLM 工具循环、全屋诊断、规则预览单次确认、5 分钟过期、角色裁剪、自动解锁阻止 | Python pytest + Go agent/strategyclient 测试 + e2e 第 19 组 + browser |
 | STT | 浏览器中文 SpeechRecognition、结果写入输入框、权限/无语音/网络/不支持提示 | Vitest speechRecognition 3 项 + browser 校验 |
 | DEPLOY | Compose 一键启动（db/api/strategy/nginx）、随机 JWT 与策略令牌、仅 Nginx 8888 入口、健康检查、重启后 PostgreSQL 数据仍在、demo/blank 双种子 | shell smoke |

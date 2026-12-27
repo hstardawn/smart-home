@@ -154,6 +154,41 @@ try {
     browser = await playwright.chromium.launch({ headless: true, channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
   }
   const context = await browser.newContext({ viewport: { width: 1366, height: 768 } });
+  await context.addInitScript(() => {
+    class MockSpeechRecognition {
+      constructor() {
+        this.lang = '';
+        this.interimResults = false;
+        this.continuous = false;
+        this.maxAlternatives = 1;
+        this.onstart = null;
+        this.onresult = null;
+        this.onerror = null;
+        this.onend = null;
+      }
+      start() {
+        setTimeout(() => {
+          this.onstart?.();
+          this.onresult?.({
+            resultIndex: 0,
+            results: {
+              length: 1,
+              0: { isFinal: true, length: 1, 0: { transcript: '家里现在怎么样' } },
+            },
+          });
+          this.onend?.();
+        }, 20);
+      }
+      stop() {
+        this.onend?.();
+      }
+      abort() {
+        this.onend?.();
+      }
+    }
+    window.SpeechRecognition = MockSpeechRecognition;
+    window.webkitSpeechRecognition = MockSpeechRecognition;
+  });
   const page = await context.newPage();
 
   await page.goto(BASE_URL, { waitUntil: 'domcontentloaded', timeout: 20000 });
@@ -216,12 +251,19 @@ try {
   assert.ok(await micButton.isVisible().catch(() => false), '助手输入框应提供语音转文字按钮');
   await agentTab.click();
   const agentInput = page.getByLabel('Agent 自然语言与规则指令');
-  await agentInput.fill('每天 22:30 关闭客厅主灯');
+  await micButton.click();
+  await page.waitForFunction(
+    () => document.querySelector('input[aria-label="Agent 自然语言与规则指令"]')?.value === '家里现在怎么样',
+    null,
+    { timeout: 5000 }
+  );
+  assert.match(await page.locator('.voice-feedback').innerText(), /语音已识别/, 'STT 应把识别结果写入输入框并提示可发送');
+  await agentInput.fill('每天 22:30 关闭客厅主灯并拉开客厅纱帘');
   await page.getByRole('button', { name: '发送给 Agent' }).click();
   const rulePreview = page.locator('.agent-rule-preview').first();
   await rulePreview.waitFor({ state: 'visible', timeout: 15000 });
   const previewText = await rulePreview.innerText();
-  assert.match(previewText, /自动化规则预览|关闭客厅主灯|工具/, 'Agent 应展示规则预览与工具调用信息');
+  assert.match(previewText, /自动化规则预览|关闭客厅主灯|拉开客厅纱帘|工具/, 'Agent 应展示多动作规则预览与工具调用信息');
   await rulePreview.getByRole('button', { name: '取消' }).click();
   await agentInput.fill('家里现在怎么样');
   await page.getByRole('button', { name: '发送给 Agent' }).click();
@@ -230,7 +272,8 @@ try {
     null,
     { timeout: 15000 }
   );
-  const agentAnswerText = await page.locator('.nl-feedback-card').first().innerText();
+  assert.equal(await page.locator('.agent-exchange').count(), 2, 'Agent 对话记录应保留上一轮交换');
+  const agentAnswerText = await page.locator('.agent-exchange').last().locator('.nl-feedback-card').innerText();
   assert.match(agentAnswerText, /房间\s*\d+|设备\s*\d+/, 'Agent 全屋查询应返回汇总结果');
   await page.getByRole('tab', { name: '设备控制' }).click();
 
@@ -264,7 +307,7 @@ try {
   assert.equal(compactWidth.width, 1024, '紧凑验收视口宽度应为 1024');
   assert.ok(compactWidth.scrollWidth <= compactWidth.width + 2, `1024×768 页面不应出现横向溢出，scrollWidth=${compactWidth.scrollWidth}`);
 
-  console.log(`浏览器验收通过：1366×768 与 1024×768 无横向溢出，默认/调试模式隔离、Agent 预览/全屋查询与 STT 入口、全屋总览、50 件家具开关、帧率显示（约 ${fps.displayedFps} FPS）、设备控制、场景、环境模拟与场景生成器正常。`);
+  console.log(`浏览器验收通过：1366×768 与 1024×768 无横向溢出，默认/调试模式隔离、Agent 多动作预览/多轮对话/全屋查询与 STT 语音输入、全屋总览、50 件家具开关、帧率显示（约 ${fps.displayedFps} FPS）、设备控制、场景、环境模拟与场景生成器正常。`);
 } catch (error) {
   if (browser === undefined && /Executable doesn't exist|browserType\.launch/.test(String(error?.message))) {
     console.log(`本地 Playwright 已安装但无法启动 Chromium，跳过浏览器性能验收：${error.message}`);

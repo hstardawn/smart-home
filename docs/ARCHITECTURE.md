@@ -50,9 +50,10 @@ Go Gin presentation（auth / REST / WS Hub）
 - 入口：`POST /api/agent/command` 调用 FastAPI `POST /internal/v1/agent/run`。Go 每次请求构造按角色裁剪的 `HomeContext`，包含可见房间、家具、设备状态与手动接管、24 小时历史、环境读数、策略配置、场景、自动化规则、习惯建议、最近活动、操作日志和仪表盘摘要。
 - 工具面：`get_home_summary`、`list_rooms`、`list_furniture`、`list_devices`、`get_device_state`、`get_device_history`、`get_environment`、`get_strategy_config`、`list_scenes`、`list_automations`、`list_habit_suggestions`、`get_recent_activity`、`analyze_habits`、`get_manual_overrides`、`evaluate_temperature`、`evaluate_environment`、`plan_scene`、`arbitrate_intents`、`build_automation_preview`。
 - 调度：确定性规则规划优先识别“每天/工作日/周末 + 时间 + 设备动作”，无外部模型时也能调用工具生成规则预览；其余开放式问题在配置 `SMART_HOME_LLM_API_KEY` 后进入最多 4 步的 OpenAI-compatible 工具调用循环，失败时回退无模型的整屋查询规划。
-- 写操作边界：Python 只生成规则预览，Go 校验后写入 `agent_previews` 表并签发 5 分钟单次 `previewToken`。`POST /api/agent/previews/:token/confirm` 绑定当前管理员，重新验证设备能力、步进和值域后调用 `CreateAutomation`。重复确认、过期、越权或自动解锁门锁规则都会被拒绝。
+- 写操作边界：Python 只生成单动作或多动作（最多 6 项）规则预览，Go 校验后写入 `agent_previews` 表并签发 5 分钟单次 `previewToken`。`POST /api/agent/previews/:token/confirm` 绑定当前管理员，重新验证设备能力、步进和值域后调用 `CreateAutomation`。重复确认、过期、越权或自动解锁门锁规则都会被拒绝。
 - 权限裁剪：访客只收到授权客厅的房间、设备和环境数据，不接收场景/自动化列表，门锁历史被跳过；非管理员无法生成或确认规则预览。
-- STT：前端助手输入框使用浏览器原生 `SpeechRecognition` / `webkitSpeechRecognition`（`zh-CN`、interim results），把语音转写写入输入框，用户可编辑后再发送；权限拒绝、无语音、网络和不支持浏览器会显示中文提示。不新增后端 API Key 或音频上传依赖。
+- STT：前端助手输入框使用浏览器原生 `SpeechRecognition` / `webkitSpeechRecognition`（`zh-CN`、interim results），把语音转写写入输入框并显示正在聆听、已识别和错误状态，用户可编辑后再发送。不新增后端 API Key 或音频上传依赖。前端 Agent 模式保留最近 8 轮问答记录，规则预览可在各自对话项中确认或取消。
+- 自动化触发：`dayAllowed` 同时兼容空值、`daily`、`每天` 和 1–7 星期数字，避免旧版默认规则不触发。
 
 策略层只输出 `DeviceIntent`/`CommandPlan`，不能直接写数据库或调用驱动；设备层不感知用户、房间和策略；状态变更在事务提交后由控制层发布事件。WebSocket 协议为“快照 + 增量 + 单调 stateVersion”，重连时先缓冲增量再拉取快照，丢弃旧版本并重放新版本。
 
@@ -132,7 +133,7 @@ Go Gin presentation（auth / REST / WS Hub）
 - Nginx 开启 gzip、静态资源缓存、安全头与单一代理入口，`/ws/` 关闭访问日志以避免查询串令牌落盘。
 - 50 件家具压力开关只在管理员 `?debug=1` 出现，用于前端 FPS 观测，命令校验和状态更新目标 ≤1s。
 - 所有敏感值走环境变量，`.env.example` 只放占位值。Nginx 同源代理 `/healthz`、`/api` 和 `/ws`。
-- 测试层次：Go 65 个单元/集成测试（含竞态）、Python 72 项 FastAPI/策略/Agent 测试、Vitest 52 项、19 组 Node 端到端 API/WS、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 / 1024×768 检查。
+- 测试层次：Go 66 个单元/集成测试（含竞态）、Python 73 项 FastAPI/策略/Agent 测试、Vitest 52 项、19 组 Node 端到端 API/WS、Docker Compose 重建后持久化验证、浏览器截图与 1366×768 / 1024×768 检查。
 
 ## 7. 数据库 ER 图
 

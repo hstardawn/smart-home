@@ -245,3 +245,58 @@ func TestAgentHomeContextIncludesAllWholeHomeData(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentMultiActionRuleConfirmAndExecution(t *testing.T) {
+	now := time.Date(2026, 12, 21, 9, 0, 0, 0, time.UTC) // Monday
+	env := newSimulationTestEnv(t, func() time.Time { return now })
+	admin := testActor(t, env, "admin")
+	env.setDeviceState(t, "dev-light-living", map[string]any{"power": true, "brightness": 70.0})
+	env.setDeviceState(t, "dev-curtain-living", map[string]any{"openness": 0.0})
+	rule := map[string]any{
+		"name": "每天 22:30 关闭客厅主灯并拉开客厅纱帘", "enabled": true,
+		"deviceId": "dev-light-living", "capabilityKey": "power", "value": false,
+		"actions": []map[string]any{
+			{"deviceId": "dev-light-living", "capabilityKey": "power", "value": false},
+			{"deviceId": "dev-curtain-living", "capabilityKey": "openness", "value": 100.0},
+		},
+		"triggerTime": "22:30", "daysOfWeek": "1,2,3,4,5,6,7", "source": "agent",
+	}
+	rawRule, _ := json.Marshal(rule)
+	stub := &stubRemoteAgent{resp: &strategyclient.AgentRunResponse{
+		Status: "preview_ready", Summary: "多动作规则预览",
+		Preview: &strategyclient.AgentRulePreview{
+			Kind: "automation_rule", Title: "自动化规则预览", Summary: "确认创建",
+			Lines: []string{"触发条件：每天 22:30", "1. 关闭客厅主灯", "2. 拉开客厅纱帘"},
+			Rule:  rawRule, ToolCalls: []strategyclient.AgentToolCall{{Name: "build_automation_preview", Summary: "2 个动作"}},
+		},
+	}}
+	env.svc.SetRemoteAgent(stub)
+	ctx := auth.WithUser(context.Background(), admin)
+
+	preview, err := env.svc.AgentCommand(ctx, "每天22:30关闭客厅主灯并拉开客厅纱帘", "multi")
+	if err != nil || preview.Status != "preview_required" || preview.Preview == nil {
+		t.Fatalf("preview failed: %+v err=%v", preview, err)
+	}
+	confirmed, err := env.svc.ConfirmAgentPreview(ctx, preview.Preview.PreviewToken)
+	if err != nil || confirmed.Status != "executed" || confirmed.Rule == nil || len(confirmed.Rule.Actions) != 2 {
+		t.Fatalf("multi-action confirm failed: %+v err=%v", confirmed, err)
+	}
+
+	now = time.Date(2026, 12, 21, 22, 30, 0, 0, time.UTC)
+	if err := env.svc.ProcessAutomations(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	light, _ := env.store.GetDevice(context.Background(), "dev-light-living")
+	curtain, _ := env.store.GetDevice(context.Background(), "dev-curtain-living")
+	if light.State["power"] != false || curtain.State["openness"] != 100.0 {
+		t.Fatalf("multi-action automation did not execute: light=%v curtain=%v", light.State, curtain.State)
+	}
+	secondVersion := light.StateVersion
+	if err := env.svc.ProcessAutomations(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	lightAgain, _ := env.store.GetDevice(context.Background(), "dev-light-living")
+	if lightAgain.StateVersion != secondVersion {
+		t.Fatal("automation fired twice on the same day")
+	}
+}

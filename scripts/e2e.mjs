@@ -1746,13 +1746,15 @@ async function main() {
   const agentRulesBefore = extractArray((await request('GET', '/api/automations', { token: adminToken })).json, ['automations', 'rules', 'items']) || [];
   const agentCommand = await request('POST', '/api/agent/command', {
     token: adminToken,
-    body: { text: `每天 ${agentTrigger} 关闭客厅主灯`, sessionId: `agent-${SUFFIX}` },
+    body: { text: `每天 ${agentTrigger} 关闭客厅主灯并拉开客厅纱帘`, sessionId: `agent-${SUFFIX}` },
   });
   checkOk(agentCommand, 'POST /api/agent/command 失败');
   const agentBody = extractObject(agentCommand.json, ['data', 'result']);
   check(String(pick(agentBody, ['status']) || '') === 'preview_required', 'Agent 应返回规则预览状态', agentBody);
   const agentPreview = pick(agentBody, ['preview']);
   check(isObject(agentPreview) && Boolean(pick(agentPreview, ['previewToken'])), 'Agent 预览应包含 previewToken', agentPreview);
+  const previewActions = pick(pick(agentPreview, ['rule']), ['actions']);
+  check(Array.isArray(previewActions) && previewActions.length === 2, 'Agent 应预览两个自动化动作', previewActions);
   const agentToolNames = (Array.isArray(pick(agentPreview, ['toolCalls'])) ? pick(agentPreview, ['toolCalls']) : []).map((call) => String(pick(call, ['name']) || ''));
   check(agentToolNames.includes('list_devices') && agentToolNames.includes('build_automation_preview'), 'Agent 应调用设备查询与规则预览工具', agentToolNames);
   const rulesAfterPreview = extractArray((await request('GET', '/api/automations', { token: adminToken })).json, ['automations', 'rules', 'items']) || [];
@@ -1813,6 +1815,8 @@ async function main() {
   const createdAgentRule = pick(agentConfirmBody, ['rule']);
   const agentRuleId = pick(createdAgentRule, ['id', 'ruleId']);
   check(Boolean(agentRuleId), '确认响应应返回新建规则', createdAgentRule);
+  const createdActions = pick(createdAgentRule, ['actions']);
+  check(Array.isArray(createdActions) && createdActions.length === 2, '确认后规则应保留两个动作', createdActions);
   ownedRuleIds.add(String(agentRuleId));
   const rulesAfterAgentConfirm = extractArray((await request('GET', '/api/automations', { token: adminToken })).json, ['automations', 'rules', 'items']) || [];
   check(rulesAfterAgentConfirm.length === agentRulesBefore.length + 1, '确认后规则列表应增加一条');

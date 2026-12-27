@@ -10,7 +10,7 @@
 本仓库用 `strategy_service/` 把该策略包单独封装为 FastAPI 内网侧车：`/internal/v1/*`
 接口提供 NL 解析、温控、环境、场景、仲裁、习惯和手动接管计算，`X-Internal-Token` 保护
 内部接口；它不发布宿主机端口，不持有数据库、JWT 或设备执行权限。`strategy_service/agent.py`
-进一步提供 19 个全屋工具和工具调用循环，先生成自动化规则预览，再由 Go 控制层保存 5 分钟
+进一步提供 19 个全屋工具和工具调用循环，先生成最多 6 个动作的自动化规则预览，再由 Go 控制层保存 5 分钟
 单次预览令牌并在确认后调用 `CreateAutomation`。浏览器 STT 使用前端原生 SpeechRecognition，
 不引入后端音频存储或额外密钥。
 

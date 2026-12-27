@@ -29,6 +29,14 @@ func TestAutomationDueWindowDayAndDeduplication(t *testing.T) {
 	if automationDue(rule, now) {
 		t.Fatal("rule must obey day-of-week")
 	}
+	rule.DaysOfWeek = "daily"
+	if !automationDue(rule, now) {
+		t.Fatal("legacy daily rule should fire every day")
+	}
+	rule.DaysOfWeek = "每天"
+	if !automationDue(rule, now) {
+		t.Fatal("Chinese daily rule should fire every day")
+	}
 	rule.DaysOfWeek = ""
 	rule.TriggerTime = "21:31"
 	if automationDue(rule, now) {

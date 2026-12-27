@@ -76,7 +76,7 @@ func automationDue(rule model.AutomationRuleDTO, nowTime time.Time) bool {
 
 func dayAllowed(spec string, weekday time.Weekday) bool {
 	spec = strings.TrimSpace(spec)
-	if spec == "" {
+	if spec == "" || strings.EqualFold(spec, "daily") || spec == "每天" {
 		return true
 	}
 	want := int(weekday)

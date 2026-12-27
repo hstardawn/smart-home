@@ -398,6 +398,27 @@ def test_agent_rule_preview_without_llm(monkeypatch):
     assert "每天 22:30" in data["preview"]["lines"][0]
 
 
+def test_agent_multi_action_rule_preview(monkeypatch):
+    monkeypatch.delenv("SMART_HOME_LLM_API_KEY", raising=False)
+    with TestClient(create_app()) as client:
+        response = client.post(
+            "/internal/v1/agent/run",
+            json=_agent_payload("每天晚上 10 点半关闭客厅主灯并拉开客厅纱帘"),
+        )
+    assert response.status_code == 200
+    data = response.json()
+    assert data["status"] == "preview_ready"
+    rule = data["preview"]["rule"]
+    assert len(rule["actions"]) == 2
+    assert rule["actions"][0]["deviceId"] == "dev-light-living"
+    assert rule["actions"][0]["capabilityKey"] == "power"
+    assert rule["actions"][0]["value"] is False
+    assert rule["actions"][1]["deviceId"] == "dev-curtain-living"
+    assert rule["actions"][1]["capabilityKey"] == "openness"
+    assert rule["actions"][1]["value"] == 100
+    assert len([line for line in data["preview"]["lines"] if line.startswith(("1.", "2."))]) == 2
+
+
 def test_agent_llm_tool_loop_calls_tools_and_returns_preview():
     fake = _FakeAgentLLM()
     with TestClient(create_app(agent_llm=fake)) as client:
@@ -604,3 +625,12 @@ def test_expanded_registry_covers_all_home_strategy_tools():
     assert len(habits["suggestions"]) >= 1
     overrides = registry.call("get_manual_overrides", {})
     assert len(overrides["overrides"]) == 1
+    multi = registry.call("build_automation_preview", {
+        "trigger_time": "22:00",
+        "days_of_week": "daily",
+        "actions": [
+            {"device_id": "dev-light-living", "capability_key": "power", "value": False},
+            {"device_id": "dev-curtain-living", "capability_key": "openness", "value": 100},
+        ],
+    })
+    assert multi["ok"] is True and len(multi["preview"]["rule"]["actions"]) == 2

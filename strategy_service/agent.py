@@ -347,34 +347,43 @@ def _parse_capability_value(
     return "无法从指令中识别可执行的设备能力与目标值。"
 
 
+def _action_line(device: DeviceInput, cap: CapabilityInput, value: Any) -> str:
+    if cap.key == "locked" and cap.value_type == "boolean":
+        return f"{'上锁' if value else '解锁'}{device.name}"
+    if cap.key == "openness":
+        numeric = _number(value, -1)
+        if numeric <= 0:
+            return f"关闭{device.name}"
+        if numeric >= 100:
+            return f"拉开{device.name}"
+        return f"将{device.name}的{cap.label or '开合度'}设为 {_format_value(cap, value)}"
+    if cap.key == "power" and cap.value_type == "boolean":
+        return f"{'开启' if value else '关闭'}{device.name}"
+    return f"将{device.name}的{cap.label or cap.key}设为 {_format_value(cap, value)}"
+
+
 def _rule_lines(
     days_label: str,
     trigger_time: str,
-    device: DeviceInput,
-    cap: CapabilityInput,
-    value: Any,
+    entries: list[tuple[DeviceInput, CapabilityInput, Any]],
     enabled: bool,
 ) -> tuple[list[str], str, str]:
-    if cap.key == "power":
-        if cap.value_type == "boolean":
-            action_text = "开启" if value else "关闭"
-        else:
-            action_text = _format_value(cap, value)
-    elif cap.key == "locked":
-        action_text = "上锁" if value else "解锁"
-    elif cap.key == "curtain" or cap.key == "openness":
-        action_text = f"开合度设为 {_format_value(cap, value)}"
+    action_lines = [_action_line(device, cap, value) for device, cap, value in entries]
+    lines = [f"触发条件：{days_label} {trigger_time}"]
+    if len(entries) == 1:
+        device, _, _ = entries[0]
+        lines.append(f"执行设备：{device.name}（{device.room_name or device.room_id}）")
+        lines.append(f"执行动作：{action_lines[0]}")
+        summary = f"{days_label} {trigger_time} {action_lines[0]}"
     else:
-        action_text = f"{cap.label or cap.key}设为 {_format_value(cap, value)}"
-    action_line = f"{action_text}{device.name}"
-    summary = f"{days_label} {trigger_time} {action_line}"
-    lines = [
-        f"触发条件：{days_label} {trigger_time}",
-        f"执行设备：{device.name}（{device.room_name or device.room_id}）",
-        f"执行动作：{action_line}",
-        f"规则状态：{'确认后启用' if enabled else '确认后创建为停用'}",
-    ]
-    return lines, summary, action_line
+        device_names = list(dict.fromkeys(device.name for device, _, _ in entries))
+        lines.append(f"执行设备：{'、'.join(device_names)}")
+        lines.append(f"执行动作（共 {len(action_lines)} 项）：")
+        for index, line in enumerate(action_lines, 1):
+            lines.append(f"{index}. {line}")
+        summary = f"{days_label} {trigger_time} " + "，".join(action_lines)
+    lines.append(f"规则状态：{'确认后启用' if enabled else '确认后创建为停用'}")
+    return lines, summary, action_lines[0]
 
 
 def _pick(mapping: dict[str, Any] | None, *keys: str, default: Any = None) -> Any:
@@ -550,13 +559,28 @@ class AgentToolRegistry:
             ),
             _tool_schema(
                 "build_automation_preview",
-                "校验设备能力并生成自动化规则预览。只有用户明确要创建规则时调用；确认后才会由 Go 控制层创建。",
+                "校验设备能力并生成单动作或多动作自动化规则预览。只有用户明确要创建规则时调用；确认后才会由 Go 控制层创建。多动作请传 actions，单动作可传顶层 device_id/capability_key/value。",
                 {
                     "name": {"type": "string"},
                     "description": {"type": "string"},
                     "device_id": {"type": "string"},
                     "capability_key": {"type": "string"},
                     "value": number_or_string,
+                    "actions": {
+                        "type": "array",
+                        "minItems": 1,
+                        "maxItems": 6,
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "device_id": {"type": "string"},
+                                "capability_key": {"type": "string"},
+                                "value": number_or_string,
+                            },
+                            "required": ["device_id", "capability_key", "value"],
+                            "additionalProperties": False,
+                        },
+                    },
                     "trigger_time": {"type": "string", "pattern": "^[0-2][0-9]:[0-5][0-9]$"},
                     "days_of_week": {
                         "type": "string",
@@ -564,7 +588,7 @@ class AgentToolRegistry:
                     },
                     "enabled": {"type": "boolean", "default": True},
                 },
-                ("device_id", "capability_key", "value", "trigger_time", "days_of_week"),
+                ("trigger_time", "days_of_week"),
             ),
         ]
 
@@ -1046,62 +1070,88 @@ class AgentToolRegistry:
     def _build_automation_preview(self, args: dict[str, Any]) -> tuple[dict[str, Any], str]:
         if self.role != "admin":
             return self._error("仅管理员可生成自动化规则预览")
-        device_id = str(args.get("device_id") or "").strip()
-        capability_key = str(args.get("capability_key") or "").strip()
         trigger_time = str(args.get("trigger_time") or "").strip()
         enabled = _bool_value(args.get("enabled"), True)
-        raw_value = args.get("value")
-        if not device_id or not capability_key:
-            return {"ok": False, "error": "device_id 与 capability_key 必填"}, "规则预览校验失败"
-        device = next((item for item in self.home.devices if item.device_id == device_id), None)
-        if device is None:
-            return {"ok": False, "error": f"设备 {device_id} 不存在"}, "规则预览校验失败"
-        cap = next((item for item in device.capabilities if item.key == capability_key), None)
-        if cap is None:
-            return {"ok": False, "error": f"{device.name} 不支持能力 {capability_key}"}, "规则预览校验失败"
-        if capability_key == "locked" and raw_value is False:
-            return {"ok": False, "error": "Agent 不支持创建自动解锁规则"}, "已阻止高危自动解锁规则"
-        validation = _validate_value(cap, raw_value)
-        if validation:
-            return {"ok": False, "error": validation}, "规则预览校验失败"
         if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", trigger_time):
             return {"ok": False, "error": "trigger_time 必须为 HH:MM"}, "规则预览校验失败"
         normalized_days = _normalize_days(str(args.get("days_of_week") or ""))
         if normalized_days is None:
             return {"ok": False, "error": "days_of_week 必须为 1-7 的逗号分隔日期"}, "规则预览校验失败"
         days_value, days_label = normalized_days
+
+        raw_actions = args.get("actions")
+        if isinstance(raw_actions, list) and raw_actions:
+            raw_items = raw_actions
+        else:
+            raw_items = [{
+                "device_id": args.get("device_id"),
+                "capability_key": args.get("capability_key"),
+                "value": args.get("value"),
+            }]
+        if len(raw_items) > 6:
+            return {"ok": False, "error": "单条规则最多支持 6 个动作"}, "规则预览校验失败"
+
+        entries: list[tuple[DeviceInput, CapabilityInput, Any]] = []
+        action_payloads: list[dict[str, Any]] = []
+        for item in raw_items:
+            if not isinstance(item, dict):
+                return {"ok": False, "error": "actions 项格式必须为对象"}, "规则预览校验失败"
+            device_id = str(item.get("device_id") or item.get("deviceId") or "").strip()
+            capability_key = str(item.get("capability_key") or item.get("capabilityKey") or "").strip()
+            raw_value = item.get("value")
+            if not device_id or not capability_key:
+                return {"ok": False, "error": "device_id 与 capability_key 必填"}, "规则预览校验失败"
+            device = next((candidate for candidate in self.home.devices if candidate.device_id == device_id), None)
+            if device is None:
+                return {"ok": False, "error": f"设备 {device_id} 不存在"}, "规则预览校验失败"
+            cap = next((candidate for candidate in device.capabilities if candidate.key == capability_key), None)
+            if cap is None:
+                return {"ok": False, "error": f"{device.name} 不支持能力 {capability_key}"}, "规则预览校验失败"
+            if capability_key == "locked" and raw_value is False:
+                return {"ok": False, "error": "Agent 不支持创建自动解锁规则"}, "已阻止高危自动解锁规则"
+            validation = _validate_value(cap, raw_value)
+            if validation:
+                return {"ok": False, "error": validation}, "规则预览校验失败"
+            entries.append((device, cap, raw_value))
+            action_payloads.append({
+                "deviceId": device.device_id,
+                "capabilityKey": cap.key,
+                "value": raw_value,
+                "patch": {cap.key: raw_value},
+            })
+
         description = _shorten(str(args.get("description") or ""), 160)
-        lines, action_summary, _ = _rule_lines(days_label, trigger_time, device, cap, raw_value, enabled)
+        lines, action_summary, _ = _rule_lines(days_label, trigger_time, entries, enabled)
         default_name = _shorten(f"{days_label} {trigger_time} {action_summary}", 64)
         name = _shorten(str(args.get("name") or default_name), 64) or default_name
         if not description:
             description = f"由 Agent 根据请求「{name}」生成。"
         warnings: list[str] = []
         for existing in self.home.automations:
-            same_device = str(_pick(existing, "deviceId", "device_id") or "") == device.device_id
-            same_cap = str(_pick(existing, "capabilityKey", "capability_key") or "") == cap.key
-            if not (same_device and same_cap):
-                continue
-            same_time = str(_pick(existing, "triggerTime", "trigger_time") or "") == trigger_time
-            same_days = str(_pick(existing, "daysOfWeek", "days_of_week") or "") == days_value
-            existing_name = str(_pick(existing, "name") or "已有规则")
-            if same_time and same_days:
-                warnings.append(f"已存在相同触发条件的规则「{existing_name}」")
-            else:
-                warnings.append(f"已有规则「{existing_name}」控制同一设备能力，请检查是否冲突")
+            existing_device = str(_pick(existing, "deviceId", "device_id") or "")
+            existing_cap = str(_pick(existing, "capabilityKey", "capability_key") or "")
+            for device, cap, _ in entries:
+                if existing_device != device.device_id or existing_cap != cap.key:
+                    continue
+                same_time = str(_pick(existing, "triggerTime", "trigger_time") or "") == trigger_time
+                same_days = str(_pick(existing, "daysOfWeek", "days_of_week") or "") == days_value
+                existing_name = str(_pick(existing, "name") or "已有规则")
+                warning = (
+                    f"已存在相同触发条件的规则「{existing_name}」"
+                    if same_time and same_days
+                    else f"已有规则「{existing_name}」控制同一设备能力，请检查是否冲突"
+                )
+                if warning not in warnings:
+                    warnings.append(warning)
+        first_device, first_cap, first_value = entries[0]
         rule = {
             "name": name,
             "description": description,
             "enabled": enabled,
-            "deviceId": device.device_id,
-            "capabilityKey": cap.key,
-            "value": raw_value,
-            "actions": [{
-                "deviceId": device.device_id,
-                "capabilityKey": cap.key,
-                "value": raw_value,
-                "patch": {cap.key: raw_value},
-            }],
+            "deviceId": first_device.device_id,
+            "capabilityKey": first_cap.key,
+            "value": first_value,
+            "actions": action_payloads,
             "triggerTime": trigger_time,
             "trigger": f"schedule:{trigger_time}",
             "daysOfWeek": days_value,
@@ -1167,48 +1217,75 @@ def _deterministic_rule_preview(payload: AgentRunRequest) -> dict[str, Any] | No
 
     registry = AgentToolRegistry(payload.home, payload.now or datetime.now(timezone.utc), user=payload.user)
     registry.call("list_devices", {"query": action_text})
-    device, candidates = _match_device(action_text, payload.home.devices)
-    if device is None:
-        if candidates:
-            names = "、".join(item.name for item in candidates[:6])
-            return {
-                "status": "clarification_required",
-                "summary": "找到多个匹配设备",
-                "explanation": f"请指定具体设备名称：{names}。",
-                "toolCalls": registry.tool_calls,
-            }
+    segments = [
+        segment.strip(" ，,。;；")
+        for segment in re.split(r"(?:并且|并|同时|然后|以及|[，,；;])", action_text)
+        if segment.strip(" ，,。;；")
+    ]
+    if not segments:
         return {
             "status": "clarification_required",
-            "summary": "未找到目标设备",
-            "explanation": "请说明具体设备名称，例如「客厅主灯」或「客厅空调」。",
+            "summary": "缺少要执行的设备动作",
+            "explanation": "请补充设备与动作，例如「每天 22:30 关闭客厅主灯」。",
             "toolCalls": registry.tool_calls,
         }
-    parsed = _parse_capability_value(device, action_text)
-    if isinstance(parsed, str):
+    actions: list[dict[str, Any]] = []
+    entries: list[tuple[DeviceInput, CapabilityInput, Any]] = []
+    previous_device: DeviceInput | None = None
+    for segment in segments:
+        device, candidates = _match_device(segment, payload.home.devices)
+        if device is None and not candidates and previous_device is not None:
+            device = previous_device
+        if device is None:
+            if candidates:
+                names = "、".join(item.name for item in candidates[:6])
+                return {
+                    "status": "clarification_required",
+                    "summary": "找到多个匹配设备",
+                    "explanation": f"请指定具体设备名称：{names}。",
+                    "toolCalls": registry.tool_calls,
+                }
+            return {
+                "status": "clarification_required",
+                "summary": "未找到目标设备",
+                "explanation": "请说明具体设备名称，例如「客厅主灯」或「客厅空调」。",
+                "toolCalls": registry.tool_calls,
+            }
+        previous_device = device
+        parsed = _parse_capability_value(device, segment)
+        if isinstance(parsed, str):
+            return {
+                "status": "rejected",
+                "summary": "无法生成规则预览",
+                "explanation": parsed,
+                "toolCalls": registry.tool_calls,
+            }
+        capability_key, value, cap, _ = parsed
+        validation = _validate_value(cap, value)
+        if validation:
+            return {
+                "status": "rejected",
+                "summary": "设备能力校验未通过",
+                "explanation": validation,
+                "toolCalls": registry.tool_calls,
+            }
+        entries.append((device, cap, value))
+        actions.append({"device_id": device.device_id, "capability_key": capability_key, "value": value})
+    if len(actions) > 6:
         return {
             "status": "rejected",
-            "summary": "无法生成规则预览",
-            "explanation": parsed,
+            "summary": "动作数量过多",
+            "explanation": "单条自动化规则最多支持 6 个动作。",
             "toolCalls": registry.tool_calls,
         }
-    capability_key, value, cap, _ = parsed
-    validation = _validate_value(cap, value)
-    if validation:
-        return {
-            "status": "rejected",
-            "summary": "设备能力校验未通过",
-            "explanation": validation,
-            "toolCalls": registry.tool_calls,
-        }
-    name_base = _rule_lines(days_label, trigger_time, device, cap, value, True)[1]
+
+    name_base = _rule_lines(days_label, trigger_time, entries, True)[1]
     result = registry.call(
         "build_automation_preview",
         {
             "name": _shorten(name_base, 64),
             "description": _shorten(text, 160),
-            "device_id": device.device_id,
-            "capability_key": capability_key,
-            "value": value,
+            "actions": actions,
             "trigger_time": trigger_time,
             "days_of_week": days_value,
             "enabled": True,
